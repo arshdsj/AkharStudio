@@ -242,22 +242,17 @@ describe('Akhar Studio – Required Improvements and Directives Verification', (
       fireEvent.click(passwordCheckbox);
       expect(passwordCheckbox).toBeChecked();
 
-      // Set password fields
-      const passwordInput = screen.getByPlaceholderText('Enter password...');
-      const confirmInput = screen.getByPlaceholderText('Confirm password...');
+      // Set password field (single password input with show/hide toggle)
+      const passwordInput = screen.getByLabelText('PDF password');
+      const exportBtn = screen.getByRole('button', { name: 'Export PDF' });
+
+      // Empty password on submit shows error
+      fireEvent.click(exportBtn);
+      expect(screen.getByText('Enter a password, or turn this off.')).toBeInTheDocument();
+      expect(onExportPdf).not.toHaveBeenCalled();
 
       fireEvent.change(passwordInput, { target: { value: 'ScriptPass' } });
-      fireEvent.change(confirmInput, { target: { value: 'DifferentPass' } });
-
-      // Passwords do not match -> Export button is disabled
-      expect(screen.getByText('Passwords do not match.')).toBeInTheDocument();
-      const exportBtn = screen.getByRole('button', { name: 'Export PDF' });
-      expect(exportBtn).toBeDisabled();
-
-      // Fix confirm password
-      fireEvent.change(confirmInput, { target: { value: 'ScriptPass' } });
-      expect(screen.queryByText('Passwords do not match.')).not.toBeInTheDocument();
-      expect(exportBtn).not.toBeDisabled();
+      expect(screen.queryByText('Enter a password, or turn this off.')).not.toBeInTheDocument();
 
       fireEvent.click(exportBtn);
       expect(onExportPdf).toHaveBeenCalledWith(

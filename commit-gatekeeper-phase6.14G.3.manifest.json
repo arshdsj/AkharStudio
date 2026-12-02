@@ -1,0 +1,51 @@
+{
+  "functionId": "commit-gatekeeper",
+  "functionName": "commit-gatekeeper",
+  "projectId": "6b07d492000e1f198c79",
+  "databaseId": "akhar-main",
+  "runtime": "node-22",
+  "runtimeImage": "openruntimes/node:v5-22 (node:22.9.0-alpine3.20)",
+  "entrypoint": "src/main.js",
+  "buildCommand": "npm install",
+  "timeoutSeconds": 15,
+  "executePermissions": ["users"],
+  "runtimeSpecification": "s-0.5vcpu-512mb",
+  "buildSpecification": "s-2vcpu-2gb",
+  "sourceSha256": {
+    "src/main.js": "87d2b712c9a2ad20776581f608ea7315cea8d0f85701ae423331715ca7daa19b",
+    "package.json": "9d7ffc593fbdfad5520c0f99742ebc4ecd745034c99fd7cf8b39308c15b14903",
+    "src/main.d.ts": "051826face6d56387d259042d9c51460043630a31598a3c906aeef01e1cd2b3b"
+  },
+  "archiveFilename": "commit-gatekeeper-phase6.14G.3.tar.gz",
+  "archiveSha256": "6f784754370717dd6fe5a46db14a9fa069061a0fa60eb344f5e1da2ef1ef2b4c",
+  "archiveSizeBytes": 12919,
+  "packageManifest": {
+    "name": "commit-gatekeeper",
+    "version": "1.0.0",
+    "type": "module",
+    "dependencies": {
+      "node-appwrite": "^32.1.0"
+    },
+    "lockfileInFunctionDir": false
+  },
+  "testResults": {
+    "command": "npx vitest run test/commit-gatekeeper.test.ts test/commit-gatekeeper-phase61.test.ts test/sync-protocol-compatibility-65.test.ts test/phase6-14a-atomic-conflict.test.ts",
+    "filesPassed": 4,
+    "testsPassed": 52,
+    "testsFailed": 0
+  },
+  "exclusions": [
+    "node_modules",
+    ".DS_Store",
+    ".env*",
+    "macOS AppleDouble (COPYFILE_DISABLE=1)",
+    "test files",
+    "commit-gatekeeper.tar.gz (stale)"
+  ],
+  "builtAt": "2026-12-01T18:22:26+05:30",
+  "reconciledAt": "2026-12-01T18:39:00+05:30",
+  "unresolvedIssues": [
+    "Dedicated commit-gatekeeper-runtime API key (rows.read + rows.write) creation/injection into Function APPWRITE_API_KEY",
+    "Local packaging/upload must use CLI or local SDK script (Appwrite MCP cannot read local filesystem paths directly)"
+  ]
+}

@@ -26,7 +26,6 @@
   overflow: hidden;
   width: var(--panel-width);
   transition: width 240ms cubic-bezier(0.16, 1, 0.3, 1), visibility 240ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: width;
 }
 .ds-panel-container.is-closed {
   width: 0;
@@ -35,9 +34,8 @@
 }
 .ds-panel { width: var(--panel-width); height: 100%; display: flex; flex-direction: column;
             background: var(--surface-panel); min-height: 0; box-shadow: inset -1px 0 0 var(--line-separator);
-            transform: translateX(0); opacity: 1;
-            transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
-            will-change: transform, opacity; }
+            opacity: 1;
+            transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease; }
 .ds-panel-container.is-closed > .ds-panel {
   transform: translateX(-32px);
   opacity: 0;
@@ -108,6 +106,94 @@
 /* Two-line row: use when a row carries a secondary description */
 .ds-row--two-line { height: auto; min-height: 44px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
 .ds-row--two-line .ds-row__label { white-space: normal; display: flex; flex-direction: column; gap: 2px; }
+
+/* ---- Scene List Specific Styling ---- */
+.ds-scene-list { display: flex; flex-direction: column; margin: 0 calc(var(--space-2) * -1); gap: 1px; }
+.ds-scene-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  width: 100%;
+  transition: background var(--dur-fast) var(--ease);
+}
+.ds-scene-row:hover { background: var(--surface-hover); }
+.ds-scene-row:active { background: var(--surface-pressed); }
+.ds-scene-row[aria-selected="true"],
+.ds-scene-row.is-active {
+  background: var(--surface-selected);
+}
+.ds-scene-row.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  background: var(--accent-fill);
+  border-radius: 2px;
+}
+.ds-scene-row.is-dragging {
+  opacity: 0.45;
+  background: var(--surface-pressed);
+}
+.ds-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 24px;
+  cursor: grab;
+  color: var(--text-secondary);
+  opacity: 0.35;
+  border-radius: 2px;
+  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  flex-shrink: 0;
+}
+.ds-drag-handle:hover,
+.ds-scene-row:hover .ds-drag-handle {
+  opacity: 0.9;
+  color: var(--text-primary);
+}
+.ds-drag-indicator {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent-fill);
+  border-radius: 1px;
+  z-index: 10;
+  pointer-events: none;
+}
+.ds-drag-indicator::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-fill);
+}
+.ds-drag-indicator--top { top: -1px; }
+.ds-drag-indicator--bottom { bottom: -1px; }
+
+.ds-toast {
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-overlay), inset 0 1px 0 var(--line-edge);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-separator);
+  animation: ds-menu-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
 
 /* ---- Buttons ------------------------------------------------------------ */
 .ds-btn { height: var(--h-md); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-sm);

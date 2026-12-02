@@ -55,6 +55,7 @@ export interface HighlightCharactersSetting {
   enabled: boolean;
   color: string;
   selectedCharacters: string[];
+  characterColors?: Record<string, string>;
 }
 
 export interface ProjectSettings {

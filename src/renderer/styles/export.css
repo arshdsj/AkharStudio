@@ -1,0 +1,120 @@
+/* ==========================================================================
+   export.css — Export dialog refresh. ADDITIVE. Load AFTER tokens.css,
+   components.css, themes.css, motion.css (panel.css not required).
+
+   Idea: the dialog shows the thing you are about to make. A live paper
+   preview (real paper aspect, real Courier + Gurmukhi) sits left; the
+   options sit right. Everything else is the existing system: one surface,
+   section titles, list rows, one primary button. No borders, no new radii.
+
+   New tokens: --dialog-width-lg, --paper*, --stage-pad.
+   ========================================================================== */
+
+:root {
+  --dialog-width-lg: 720px;
+  /* A PDF is white paper whatever the app theme is, so these are fixed document colours. */
+  --paper:      #ffffff;
+  --paper-ink:  #1b1b1b;
+  --paper-mute: #6f6f6f;
+  --paper-mark: #fbe38e;
+}
+
+/* ---- Frame ----------------------------------------------------------------- */
+.ex { width: var(--dialog-width-lg); max-height: calc(100vh - var(--space-8)); }
+.ex__body { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: var(--space-6); min-height: 0; overflow-y: auto;
+            padding: var(--space-2) var(--space-6) var(--space-6); font-size: var(--text-md); scrollbar-width: thin; scrollbar-color: var(--gray-500) transparent; }
+.ex__form { display: flex; flex-direction: column; gap: var(--section-gap); min-width: 0; font-size: var(--text-sm); }
+.ex__form .ds-section__title { margin-bottom: 0; }
+
+/* ---- Stage: the "desk" the paper sits on (same metaphor as the editor) -------- */
+.ex__stage { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-6);
+             padding: var(--space-8) var(--space-4) var(--space-4); background: var(--surface-sunken); border-radius: var(--radius-md); min-height: 360px; }
+.ex__sheet { position: relative; width: 192px; aspect-ratio: var(--ar, 210 / 297); isolation: isolate; }
+.ex__sheet::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--paper); opacity: .22; border-radius: 2px;
+                     transform: translate(6px, 6px); }                    /* a second sheet: "more than one page" */
+.ex__paper { position: absolute; inset: 0; overflow: hidden; background: var(--paper); color: var(--paper-ink); border-radius: 2px;
+             box-shadow: var(--shadow-palette); container-type: inline-size; font-family: var(--font-script); }
+.ex__paper[data-swap] { animation: ds-fade-in var(--dur-base) var(--ease) both; }
+.ex__cap { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.ex__cap-main { color: var(--text-primary); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.ex__cap-sub  { color: var(--text-secondary); font-size: var(--text-xs); }
+.ex__lock { position: absolute; top: var(--space-2); right: var(--space-2); width: var(--h-sm); height: var(--h-sm); display: grid; place-items: center;
+            border-radius: var(--radius-sm); background: var(--surface-overlay); color: var(--text-accent); animation: ds-pop-in var(--dur-base) var(--ease) both; }
+.ex__lock svg { width: 16px; height: 16px; }
+
+/* ---- Paper typography: 12pt Courier on a 595pt-wide A4 = 2.017cqw ---------------- */
+.ex-pg { position: absolute; inset: 0; padding: 11cqw 9cqw 0 17cqw; font-size: 2.017cqw; line-height: 1.5; }
+.ex-pg p { margin: 0; }
+.ex-pg--title { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; text-align: center; padding: 34cqw 12cqw 0; }
+.ex-pg--title .ex-t  { font-size: 5.6cqw; font-weight: 700; line-height: 1.4; letter-spacing: .02em; }
+.ex-pg--title .ex-by { margin-top: 6cqw; color: var(--paper-mute); }
+.ex-pg--title .ex-au { margin-top: 1cqw; }
+.ex-pg--title .ex-ct { position: absolute; left: 17cqw; bottom: 9cqw; text-align: left; color: var(--paper-mute); font-size: 1.7cqw; }
+.ex-pn  { position: absolute; top: 6cqw; right: 9cqw; }
+.ex-sh  { font-weight: 700; text-transform: uppercase; margin-bottom: 1.6cqw !important; }
+.ex-ac  { margin-bottom: 1.6cqw !important; }
+.ex-ch  { margin: 0 0 0 20cqw !important; text-transform: uppercase; }
+.ex-dl  { margin: 0 6cqw 1.6cqw 10cqw !important; }
+.ex-pg mark { background: var(--paper-mark); color: inherit; }
+.ex-pg--chars { padding-top: 14cqw; }
+.ex-pg--chars h4 { margin: 0 0 4cqw; font-size: 2.4cqw; letter-spacing: .08em; text-align: center; }
+.ex-pg--chars .ex-cr { display: flex; justify-content: space-between; margin-right: 6cqw; }
+.ex-pg--chars .ex-cr span:last-child { color: var(--paper-mute); }
+.ex__paper [data-view][hidden] { display: none; }
+
+/* ---- Custom select (listbox): no native popup, no ticks ---------------------------- */
+.ex-field { position: relative; display: flex; flex-direction: column; gap: var(--space-2); }
+.ex-combo { text-align: left; display: flex; align-items: center; }
+.ex-combo:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ex-combo__meta { margin-left: auto; margin-right: var(--space-1); color: var(--text-secondary); font-size: var(--text-xs); }
+.ex-list { position: absolute; z-index: 5; top: calc(100% + var(--space-1)); left: 0; right: 0; transform-origin: 50% 0; }
+.ex-list .ds-row { height: var(--h-md); }
+.ex-list .ds-row.is-active { background: var(--surface-hover); }
+.ex-list .ds-row[aria-selected="true"] { background: var(--surface-selected); font-weight: var(--weight-medium); }
+.ex-list .ds-row[aria-selected="true"].is-active { background: var(--surface-selected); }
+.ex-list[data-state="closing"] { animation: ds-pop-out var(--dur-exit) var(--ease-in) both; }
+
+/* ---- Option rows with a description (checkboxes) ------------------------------------ */
+.ex-opt { display: flex; flex-direction: column; gap: 2px; }
+.ex-opt .ds-check { align-items: flex-start; min-height: 0; padding: 0; }
+.ex-opt .ds-check__box { margin-top: 2px; }
+.ex-opt__text { display: flex; flex-direction: column; gap: 2px; }
+.ex-opt__sub { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-body); }
+.ex-sub { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-2) 0 0 calc(14px + var(--space-2)); }
+.ex-sub[hidden] { display: none; }
+.ex-sub:not([hidden]) { animation: ds-fade-in var(--dur-base) var(--ease) both; }
+.ex-pw { position: relative; display: flex; }
+.ex-pw .ds-input { padding-right: var(--space-8); }
+.ex-pw .ds-icon-btn { position: absolute; top: 2px; right: var(--space-1); }
+.ex-err { margin: 0; color: var(--text-danger); font-size: var(--text-xs); }
+.ex-err[hidden] { display: none; }
+.ds-input[aria-invalid="true"] { background-color: color-mix(in srgb, var(--text-danger) 14%, var(--surface-control)); }
+.ds-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* ---- Other formats: plain list rows, one icon column ---------------------------------- */
+.ex-formats .ds-row__icon { color: var(--text-secondary); }
+
+/* ---- Footer: filename on the left, actions on the right --------------------------------- */
+.ex__foot-note { margin-right: auto; display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.ex__foot-note b { color: var(--text-primary); font-weight: var(--weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ex__foot-note .ex-ok { color: var(--text-success, var(--green-800)); font-weight: var(--weight-medium); }
+.ex-link { background: none; border: 0; padding: 0; font: inherit; color: var(--text-accent); cursor: pointer; border-radius: var(--radius-sm); }
+.ex-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ex-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ex-go { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-width: 112px; }
+.ex-go[aria-busy="true"] { cursor: progress; }
+.ex-go .ex-spin { display: none; width: 14px; height: 14px; }
+.ex-go[aria-busy="true"] .ex-spin { display: block; animation: ex-spin 800ms linear infinite; /* audit-ok: loading loop */ }
+@keyframes ex-spin { to { transform: rotate(360deg); } }
+
+/* ---- Responsive ---------------------------------------------------------------------------- */
+@media (max-width: 760px) {
+  .ex__body { grid-template-columns: minmax(0, 1fr); }
+  .ex__stage { display: none; }                 /* the footer note + caption data stay; the preview is a luxury */
+}
+@media (max-height: 640px) { .ex__stage { min-height: 0; } .ex__sheet { width: 144px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ex__paper[data-swap], .ex-sub, .ex__lock { animation-duration: 1ms !important; }
+  .ex-go[aria-busy="true"] .ex-spin { animation-duration: 3s !important; }
+}

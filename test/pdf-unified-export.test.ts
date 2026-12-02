@@ -29,6 +29,7 @@ import { draftToLayoutBlocks } from '../src/core/layout/paginationAdapter';
 import { createTextLayoutService } from '../src/core/layout/textLayoutService';
 import { FontMetricsProvider } from '../src/core/layout/fontMetrics';
 import { ScriptDraft, TitleMetadata, ScreenplayBlock } from '../src/types/screenplay';
+import { filterDraftBySceneIds } from '../src/core/model/sceneManager';
 
 describe('Milestone M2C: Shared Pagination PDF Integration', () => {
   const fontPath = path.resolve(process.cwd(), 'public/fonts/NotoSansGurmukhi.ttf');
@@ -499,6 +500,84 @@ describe('Milestone M2C: Shared Pagination PDF Integration', () => {
       // Unified format contains discrete .page-sheet containers
       expect(unifiedHtml).toContain('class="page-sheet screenplay-page-sheet" data-page-number="1"');
       expect(unifiedHtml).not.toContain('class="screenplay-body"');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Selected-Scenes PDF Integration (Stage 2.2)
+  // ---------------------------------------------------------------------------
+  describe('7. Selected-Scenes PDF Integration (Stage 2.2)', () => {
+    it('exports only selected scenes, preserves 14A heading text & original order, and paginates freshly from page 1', () => {
+      const blocks: ScreenplayBlock[] = [
+        { id: 's1', type: 'scene_heading', text: '1 EXT. VILLAGE GATE - DAWN' },
+        { id: 'a1', type: 'action', text: 'Morning mist.' },
+        { id: 's2', type: 'scene_heading', text: '2 INT. KITCHEN - DAY' },
+        { id: 'a2', type: 'action', text: 'Unselected kitchen action.' },
+        { id: 's14a', type: 'scene_heading', text: '14A INT. DHARAMSHALA - NIGHT' },
+        { id: 'a14a', type: 'action', text: 'Rain falls on the roof.' },
+      ];
+      const draft = createTestDraft(blocks);
+      const snapshot = JSON.stringify(draft);
+
+      // Select non-adjacent scenes in reverse order
+      const filtered = filterDraftBySceneIds(draft, ['s14a', 's1']);
+      const html = generateScreenplayHtml(filtered.draft, sampleMetadata, {
+        paperSize: 'a4',
+        includeTitlePage: false,
+        useUnifiedPagination: true,
+        paginationResult: undefined,
+        ...defaultHeadlessOptions,
+      });
+
+      expect(html).toContain('data-page-number="1"');
+      expect(html).toContain('1 EXT. VILLAGE GATE - DAWN');
+      expect(html).toContain('14A INT. DHARAMSHALA - NIGHT');
+      expect(html).not.toContain('INT. KITCHEN - DAY');
+      expect(html).not.toContain('Unselected kitchen action.');
+
+      // Original script order preserved (s1 appears before s14a)
+      expect(html.indexOf('1 EXT. VILLAGE GATE - DAWN')).toBeLessThan(
+        html.indexOf('14A INT. DHARAMSHALA - NIGHT')
+      );
+
+      // Source draft untouched
+      expect(JSON.stringify(draft)).toBe(snapshot);
+    });
+
+    it('recalculates MORE and CONT\'D from page 1 on a filtered scene draft', () => {
+      const blocks: ScreenplayBlock[] = [
+        { id: 'pre-s0', type: 'scene_heading', text: '0 EXT. PRELUDE - NIGHT' },
+        { id: 'pre-a0', type: 'action', text: 'Excluded prelude.' },
+        { id: 'sh-1', type: 'scene_heading', text: 'INT. COURTYARD - NIGHT' },
+        ...Array.from({ length: 18 }, (_, i) => ({
+          id: `fill-${i}`,
+          type: 'action' as const,
+          text: `Action filler line ${i + 1} to push dialogue across page break.`,
+        })),
+        { id: 'char-pawan', type: 'character', text: 'ਪਵਨ' },
+        {
+          id: 'dial-long',
+          type: 'dialogue',
+          text: Array.from({ length: 12 }, (_, i) => `Sentence ${i + 1} spoken with deep emotion across lines.`).join(' '),
+        },
+      ];
+      const fullDraft = createTestDraft(blocks);
+      const filtered = filterDraftBySceneIds(fullDraft, ['sh-1']);
+
+      const html = generateScreenplayHtml(filtered.draft, sampleMetadata, {
+        paperSize: 'letter',
+        includeTitlePage: false,
+        contdSetting: 'on',
+        useUnifiedPagination: true,
+        paginationResult: undefined,
+        ...defaultHeadlessOptions,
+      });
+
+      expect(html).toContain('data-page-number="1"');
+      expect(html).toContain('data-page-number="2"');
+      expect(html).not.toContain('Excluded prelude.');
+      expect(html).toContain('(MORE)');
+      expect(html).toContain('CONT&#39;D');
     });
   });
 });

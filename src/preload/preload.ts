@@ -15,6 +15,16 @@ import {
   BackupExportResult,
   BackupImportResult,
 } from '../types/screenplay';
+import { CustomDictionaryEntry } from '../core/transliteration/customDictionary';
+import {
+  LocalSyncState,
+  SyncQueueItem,
+  SyncConflict,
+  InitialSyncOverview,
+  InitialSyncComparisonItem,
+  CloudSyncStatusReport,
+  ConflictResolutionChoice,
+} from '../types/sync';
 
 export interface ExportResult {
   success?: boolean;
@@ -37,6 +47,7 @@ export interface ElectronAPI {
 
   // Local Database Project Management
   dbCreateProject: (project?: ScriptProject) => Promise<ScriptProject>;
+  dbImportProject: (project: ScriptProject) => Promise<ScriptProject>;
   dbSaveProject: (project: ScriptProject) => Promise<boolean>;
   dbGetProject: (id: string) => Promise<ScriptProject | null>;
   dbListProjects: () => Promise<DatabaseProjectSummary[]>;
@@ -50,7 +61,7 @@ export interface ElectronAPI {
     project: ScriptProject;
     paperSize: PaperSize;
     includeTitlePage: boolean;
-    exportArea?: 'entire_script' | 'selected_pages' | 'highlighted_text' | 'character_sheet';
+    exportArea?: 'entire_script' | 'selected_pages' | 'selected_scenes' | 'highlighted_text' | 'character_sheet';
     pageRanges?: string;
     customDraft?: ScriptDraft;
     password?: string;
@@ -74,6 +85,105 @@ export interface ElectronAPI {
   getProjectData: (id: string, filePath?: string) => Promise<ScriptProject | null>;
   deleteProject: (id: string, filePath?: string) => Promise<boolean>;
   onFileOpened: (callback: (data: { filePath: string; project: ScriptProject }) => void) => () => void;
+
+  // Custom Dictionary (Phase 3 Persistence Hardening)
+  getCustomDictionaryEntries: () => Promise<CustomDictionaryEntry[]>;
+  saveCustomDictionaryEntry: (entry: CustomDictionaryEntry) => Promise<{ success: boolean }>;
+  deleteCustomDictionaryEntry: (id: string) => Promise<{ success: boolean }>;
+  saveCustomDictionaryBatch: (
+    entries: CustomDictionaryEntry[]
+  ) => Promise<{ success: boolean; inserted: number; updated: number; failed: number }>;
+
+  // Cloud Networking & Authentication Prototype (Phase 2 IPC Bridge)
+  cloudPing: () => Promise<CloudPingResult>;
+  cloudHumanChallenge: () => Promise<{
+    challengeId?: string;
+    algorithm: 'SHA-256';
+    challenge: string;
+    salt: string;
+    maxnumber: number;
+    signature: string;
+    expiresAt: number;
+  }>;
+  cloudForgotPassword: (params: { email: string }) => Promise<{ success: boolean; error?: string }>;
+  cloudRegister: (params: {
+    email: string;
+    password: string;
+    name?: string;
+    humanToken?: string;
+    hp?: string;
+    elapsedMs?: number;
+  }) => Promise<CloudAuthResult>;
+  cloudLogin: (params: { email: string; password: string }) => Promise<CloudAuthResult>;
+  cloudLogout: () => Promise<{ success: boolean; error?: string }>;
+  cloudGetAccount: () => Promise<CloudUser | null>;
+  cloudRestoreSession: () => Promise<CloudAuthResult>;
+  cloudGetSessionStatus: () => Promise<CloudSessionStatus>;
+  cloudCreateEmailVerificationOTP: () => Promise<CloudOtpResult>;
+  cloudVerifyEmailOTP: (params: { userId?: string; otp: string }) => Promise<CloudAuthResult>;
+
+  // Cloud Synchronisation (Phase 4 Single-User Sync)
+  syncGetStatus: () => Promise<CloudSyncStatusReport>;
+  syncToggle: (enabled: boolean) => Promise<CloudSyncStatusReport>;
+  syncTriggerNow: () => Promise<{ processed: number; errors: string[] }>;
+  syncGetInitialComparison: () => Promise<InitialSyncOverview>;
+  syncPerformInitialSync: (options: {
+    uploadLocalIds?: string[];
+    downloadCloudIds?: string[];
+  }) => Promise<{ uploaded: number; downloaded: number; errors: string[] }>;
+  syncGetConflicts: (projectId?: string) => Promise<SyncConflict[]>;
+  syncResolveConflict: (
+    conflictId: string,
+    choice: ConflictResolutionChoice
+  ) => Promise<{ success: boolean; error?: string }>;
+  syncGetDeviceId: () => Promise<string>;
+  syncNotifyNetworkStatus: (isOnline: boolean) => Promise<boolean>;
+  onSyncStatusChanged: (callback: (status: CloudSyncStatusReport) => void) => () => void;
+  onSyncConflictDetected: (callback: (conflict: SyncConflict) => void) => () => void;
+}
+
+export type CloudAuthState =
+  | 'signed_out'
+  | 'restoring'
+  | 'authenticated'
+  | 'offline_unverified'
+  | 'auth_unverified'
+  | 'session_invalid';
+
+export interface CloudUser {
+  id: string;
+  email: string;
+  name: string;
+  emailVerification: boolean;
+}
+
+export interface CloudPingResult {
+  success: boolean;
+  message?: string;
+  error?: string;
+  durationMs: number;
+}
+
+export interface CloudAuthResult {
+  success: boolean;
+  user?: CloudUser | null;
+  error?: string;
+  isOffline?: boolean;
+  isRestricted?: boolean;
+  state?: CloudAuthState;
+}
+
+export interface CloudSessionStatus {
+  isAuthenticated: boolean;
+  user: CloudUser | null;
+  isEncryptionAvailable: boolean;
+  state: CloudAuthState;
+}
+
+export interface CloudOtpResult {
+  success: boolean;
+  message?: string;
+  error?: string;
 }
 
 const api: ElectronAPI = {
@@ -115,6 +225,7 @@ const api: ElectronAPI = {
 
   // Local Database methods
   dbCreateProject: (project) => ipcRenderer.invoke('db:create-project', project),
+  dbImportProject: (project) => ipcRenderer.invoke('db:import-project', project),
   dbSaveProject: (project) => ipcRenderer.invoke('db:save-project', project),
   dbGetProject: (id) => ipcRenderer.invoke('db:get-project', id),
   dbListProjects: () => ipcRenderer.invoke('db:list-projects'),
@@ -150,6 +261,58 @@ const api: ElectronAPI = {
     ipcRenderer.on('app:file-opened', handler);
     return () => ipcRenderer.removeListener('app:file-opened', handler);
   },
+
+  // Custom Dictionary (Phase 3 Persistence Hardening)
+  getCustomDictionaryEntries: () => ipcRenderer.invoke('dictionary:get-entries'),
+  saveCustomDictionaryEntry: (entry) => ipcRenderer.invoke('dictionary:save-entry', entry),
+  deleteCustomDictionaryEntry: (id) => ipcRenderer.invoke('dictionary:delete-entry', id),
+  saveCustomDictionaryBatch: (entries) => ipcRenderer.invoke('dictionary:save-batch', entries),
+
+  // Cloud Networking & Authentication Prototype (Phase 2 IPC Bridge)
+  cloudPing: () => ipcRenderer.invoke('cloud:ping'),
+  cloudHumanChallenge: () => ipcRenderer.invoke('cloud:human-challenge'),
+  cloudForgotPassword: (params) => ipcRenderer.invoke('cloud:forgot-password', params),
+  cloudRegister: (params) => ipcRenderer.invoke('cloud:register', params),
+  cloudLogin: (params) => ipcRenderer.invoke('cloud:login', params),
+  cloudLogout: () => ipcRenderer.invoke('cloud:logout'),
+  cloudGetAccount: () => ipcRenderer.invoke('cloud:get-account'),
+  cloudRestoreSession: () => ipcRenderer.invoke('cloud:restore-session'),
+  cloudGetSessionStatus: () => ipcRenderer.invoke('cloud:get-session-status'),
+  cloudCreateEmailVerificationOTP: () => ipcRenderer.invoke('cloud:create-email-verification-otp'),
+  cloudVerifyEmailOTP: (params) => ipcRenderer.invoke('cloud:verify-email-otp', params),
+
+  // Cloud Synchronisation (Phase 4 Single-User Sync)
+  syncGetStatus: () => ipcRenderer.invoke('sync:get-status'),
+  syncToggle: (enabled: boolean) => ipcRenderer.invoke('sync:toggle', enabled),
+  syncTriggerNow: () => ipcRenderer.invoke('sync:trigger-now'),
+  syncGetInitialComparison: () => ipcRenderer.invoke('sync:get-initial-comparison'),
+  syncPerformInitialSync: (options) => ipcRenderer.invoke('sync:perform-initial-sync', options),
+  syncGetConflicts: (projectId?: string) => ipcRenderer.invoke('sync:get-conflicts', projectId),
+  syncResolveConflict: (conflictId: string, choice: ConflictResolutionChoice) =>
+    ipcRenderer.invoke('sync:resolve-conflict', { conflictId, choice }),
+  syncGetDeviceId: () => ipcRenderer.invoke('sync:get-device-id'),
+  syncNotifyNetworkStatus: (isOnline: boolean) =>
+    ipcRenderer.invoke('sync:network-status-changed', isOnline),
+  onSyncStatusChanged: (callback: (status: CloudSyncStatusReport) => void) => {
+    const handler = (_event: any, status: CloudSyncStatusReport) => callback(status);
+    ipcRenderer.on('sync:status-changed', handler);
+    return () => ipcRenderer.removeListener('sync:status-changed', handler);
+  },
+  onSyncConflictDetected: (callback: (conflict: SyncConflict) => void) => {
+    const handler = (_event: any, conflict: SyncConflict) => callback(conflict);
+    ipcRenderer.on('sync:conflict-detected', handler);
+    return () => ipcRenderer.removeListener('sync:conflict-detected', handler);
+  },
+};
+
+export type {
+  LocalSyncState,
+  SyncQueueItem,
+  SyncConflict,
+  InitialSyncOverview,
+  InitialSyncComparisonItem,
+  CloudSyncStatusReport,
+  ConflictResolutionChoice,
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

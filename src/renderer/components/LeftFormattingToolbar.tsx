@@ -107,19 +107,13 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
       <nav
         role="toolbar"
         aria-label="Text Formatting"
-        className={`left-formatting-toolbar ds-palette flex flex-col items-center select-none ${className}`}
+        className={`left-formatting-toolbar ds-palette ds-rail select-none ${className}`}
         style={{
           position: 'absolute',
           left: 'calc(var(--left-panel-width, 0px) + 13px)',
           top: '50%',
           transform: 'translateY(-50%)',
           width: '40px',
-          borderRadius: '9px',
-          background: '#232323',
-          border: '1px solid #2e2e2e',
-          boxShadow: 'var(--shadow-palette), inset 0 1px 0 var(--line-edge)',
-          padding: '20px 4px',
-          boxSizing: 'border-box',
           maxHeight: 'calc(100% - 32px)',
           overflowY: 'auto',
           overflowX: 'visible',
@@ -134,7 +128,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
         onPointerDown={preventFocusLoss}
       >
         {/* GROUP 1: Align, Bold, Italic, Underline, Strikethrough, Font (Aa) */}
-        <div className="flex flex-col items-center gap-[2px] w-full">
+        <div className="ds-rail__group">
           {/* 1. Align */}
           <button
             type="button"
@@ -149,7 +143,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Screenplay Element Indentation"
             className="ds-tool"
           >
-            <AlignLeft size={17} />
+            <AlignLeft size={16} strokeWidth={1.5} />
           </button>
 
           {/* 2. Bold */}
@@ -166,7 +160,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Bold (Cmd/Ctrl+B)"
             className={`ds-tool font-bold ${activeFormats?.bold ? 'is-active' : ''}`}
           >
-            <Bold size={17} />
+            <Bold size={16} strokeWidth={1.5} />
           </button>
 
           {/* 3. Italic */}
@@ -183,7 +177,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Italic (Cmd/Ctrl+I)"
             className={`ds-tool ${activeFormats?.italic ? 'is-active' : ''}`}
           >
-            <Italic size={17} />
+            <Italic size={16} strokeWidth={1.5} />
           </button>
 
           {/* 4. Underline */}
@@ -200,7 +194,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Underline (Cmd/Ctrl+U)"
             className={`ds-tool ${activeFormats?.underline ? 'is-active' : ''}`}
           >
-            <Underline size={17} />
+            <Underline size={16} strokeWidth={1.5} />
           </button>
 
           {/* 5. Strikethrough */}
@@ -217,7 +211,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Strikethrough"
             className={`ds-tool ${activeFormats?.strikethrough ? 'is-active' : ''}`}
           >
-            <Strikethrough size={17} />
+            <Strikethrough size={16} strokeWidth={1.5} />
           </button>
 
           {/* 6. Font (Aa) */}
@@ -237,23 +231,8 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
           </button>
         </div>
 
-        {/* Group Divider 1: ~14px vertical space, 1px horizontal line, #3a3a3a, inset 11px */}
-        <div
-          className="w-full flex items-center justify-center my-[7px]"
-          style={{ height: '1px' }}
-          role="separator"
-        >
-          <div
-            style={{
-              width: 'calc(100% - 22px)',
-              height: '1px',
-              backgroundColor: '#3a3a3a',
-            }}
-          />
-        </div>
-
         {/* GROUP 2: Highlight, Brush, Link, Keyboard, Copy */}
-        <div className="flex flex-col items-center gap-[2px] w-full">
+        <div className="ds-rail__group">
           {/* 7. Highlight */}
           <button
             type="button"
@@ -267,7 +246,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Highlight Selected Text"
             className="ds-tool"
           >
-            <Highlighter size={17} />
+            <Highlighter size={16} strokeWidth={1.5} />
           </button>
 
           {/* 8. Brush / Format Painter */}
@@ -288,7 +267,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Format Painter"
             className={`ds-tool ${isFormatPainterActive ? 'is-active' : ''}`}
           >
-            <Paintbrush size={17} />
+            <Paintbrush size={16} strokeWidth={1.5} />
           </button>
 
           {/* 9. Link */}
@@ -311,7 +290,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Insert or Edit Link"
             className={`ds-tool ${isLinkOpen ? 'is-active' : ''}`}
           >
-            <Link size={17} />
+            <Link size={16} strokeWidth={1.5} />
           </button>
 
           {/* 10. Keyboard */}
@@ -329,7 +308,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
               aria-label="Virtual Gurmukhi Keyboard"
               className={`ds-tool ${isKeyboardOpen ? 'is-active' : ''}`}
             >
-              <Keyboard size={17} />
+              <Keyboard size={16} strokeWidth={1.5} />
             </button>
           )}
 
@@ -346,27 +325,12 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             aria-label="Copy Selected Text (Cmd/Ctrl+C)"
             className="ds-tool"
           >
-            <Copy size={17} />
+            <Copy size={16} strokeWidth={1.5} />
           </button>
         </div>
 
-        {/* Group Divider 2: ~14px vertical space, 1px horizontal line, #3a3a3a, inset 11px */}
-        <div
-          className="w-full flex items-center justify-center my-[7px]"
-          style={{ height: '1px' }}
-          role="separator"
-        >
-          <div
-            style={{
-              width: 'calc(100% - 22px)',
-              height: '1px',
-              backgroundColor: '#3a3a3a',
-            }}
-          />
-        </div>
-
         {/* GROUP 3: Layers, Comment */}
-        <div className="flex flex-col items-center gap-[2px] w-full">
+        <div className="ds-rail__group">
           {/* 12. Layers */}
           <button
             ref={layersBtnRef}
@@ -389,7 +353,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
               isLayersOpen || Boolean(activeBlock?.annotationLayer) ? 'is-active' : ''
             }`}
           >
-            <Layers size={17} />
+            <Layers size={16} strokeWidth={1.5} />
           </button>
 
           {/* 13. Comment */}
@@ -417,7 +381,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
                 : ''
             }`}
           >
-            <MessageSquare size={17} />
+            <MessageSquare size={16} strokeWidth={1.5} />
           </button>
         </div>
       </nav>

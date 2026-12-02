@@ -24,6 +24,8 @@ export interface TransliteratedInputProps {
   onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>, isTranslitActive: boolean) => void;
   className?: string;
   style?: React.CSSProperties;
+  containerClassName?: string;
+  containerStyle?: React.CSSProperties;
   ariaLabel?: string;
   autoFocus?: boolean;
 }
@@ -39,6 +41,8 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
       onKeyDown: onKeyDownProp,
       className,
       style,
+      containerClassName,
+      containerStyle,
       ariaLabel,
       autoFocus,
     },
@@ -330,7 +334,10 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
     };
 
     return (
-      <div className="relative inline-flex items-center">
+      <div
+        className={containerClassName || 'relative inline-flex items-center'}
+        style={containerStyle}
+      >
         <input
           ref={inputRef}
           type="text"

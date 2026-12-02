@@ -1,0 +1,27 @@
+/* ==========================================================================
+   dropdown.css — the Export-area dropdown as a reusable component. ADDITIVE.
+   Load after tokens.css, components.css, themes.css, motion.css.
+   Replaces the native <select> popup (OS menu with ticks) with the system's
+   own menu surface. No borders, no ticks, no new radii or colours.
+
+   Anatomy:  .ds-dropdown  >  button.ds-select.ds-dropdown__trigger
+                           +  .ds-menu.ds-dropdown__menu[role=listbox]
+                                  .ds-row[role=option]  (label + optional meta)
+   ========================================================================== */
+.ds-dropdown { position: relative; display: block; }
+.ds-dropdown__trigger { display: flex; align-items: center; text-align: left; }
+.ds-dropdown__trigger:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ds-dropdown__value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-dropdown__meta  { margin-right: var(--space-1); color: var(--text-secondary); font-size: var(--text-xs); }
+
+/* Menu: same surface family as dialogs. Width follows the trigger, 4px below it. */
+.ds-dropdown__menu { position: absolute; z-index: 5; top: calc(100% + var(--space-1)); left: 0; right: 0; transform-origin: 50% 0; }
+.ds-dropdown__menu .ds-row { height: var(--h-md); }
+.ds-dropdown__menu .ds-row__meta { margin-left: auto; }
+.ds-dropdown__menu .ds-row.is-active { background: var(--surface-hover); }                 /* keyboard / pointer position */
+.ds-dropdown__menu .ds-row[aria-selected="true"] { background: var(--surface-selected); font-weight: var(--weight-medium); }  /* current value: tint, never a tick */
+.ds-dropdown__menu .ds-row[aria-selected="true"].is-active { background: var(--surface-selected); }
+.ds-dropdown__menu .ds-row[aria-disabled="true"] { color: var(--text-disabled); pointer-events: none; }
+.ds-dropdown__menu .ds-menu__sep { margin: var(--space-1) var(--space-2); }
+.ds-dropdown__menu[data-state="closing"] { animation: ds-pop-out var(--dur-exit) var(--ease-in) both; }
+@media (prefers-reduced-motion: reduce) { .ds-dropdown__menu { animation-duration: 1ms !important; } }

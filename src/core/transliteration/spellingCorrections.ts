@@ -144,6 +144,143 @@ export const CURATED_SPELLING_RULES: Record<string, SpellingCorrectionRule> = {
       'ਲੈਂਦੇ': 5_000_000,
     },
   },
+
+  // ladua / laddua -> ਲੱਡੂਆਂ
+  ladua: {
+    preferred: ['ਲੱਡੂਆਂ'],
+    scoreAdjustments: {
+      'ਲੱਡੂਆਂ': 10_000_000,
+    },
+  },
+  laddua: {
+    preferred: ['ਲੱਡੂਆਂ'],
+    scoreAdjustments: {
+      'ਲੱਡੂਆਂ': 10_000_000,
+    },
+  },
+
+  // ladu -> ਲੱਡੂ, ਲੜੂ, ਲੜੂੰ
+  ladu: {
+    preferred: ['ਲੱਡੂ', 'ਲੜੂ', 'ਲੜੂੰ'],
+    scoreAdjustments: {
+      'ਲੱਡੂ': 12_000_000,
+      'ਲੜੂ': 10_000_000,
+      'ਲੜੂੰ': 8_000_000,
+    },
+  },
+
+  // ladun -> ਲੜੂੰ ("I will fight")
+  ladun: {
+    preferred: ['ਲੜੂੰ'],
+    scoreAdjustments: {
+      'ਲੜੂੰ': 12_000_000,
+    },
+  },
+
+  // khadu / khadhun -> ਖੜ੍ਹੂੰ
+  khadu: {
+    preferred: ['ਖੜ੍ਹੂੰ'],
+    scoreAdjustments: {
+      'ਖੜ੍ਹੂੰ': 12_000_000,
+    },
+  },
+  khadhun: {
+    preferred: ['ਖੜ੍ਹੂੰ'],
+    scoreAdjustments: {
+      'ਖੜ੍ਹੂੰ': 12_000_000,
+    },
+  },
+
+  // dabe -> ਦਬੇ, ਦੱਬੇ, ਡੱਬੇ
+  dabe: {
+    preferred: ['ਦਬੇ', 'ਦੱਬੇ', 'ਡੱਬੇ'],
+    scoreAdjustments: {
+      'ਦਬੇ': 12_000_000,
+      'ਦੱਬੇ': 10_000_000,
+      'ਡੱਬੇ': 8_000_000,
+    },
+  },
+
+  // khusi (common misspelling of Khushi) -> ਖੁਸ਼ੀ
+  khusi: {
+    preferred: ['ਖੁਸ਼ੀ'],
+    scoreAdjustments: {
+      'ਖੁਸ਼ੀ': 12_000_000,
+    },
+  },
+
+  // nu -> ਨੂੰ, ਨੂ, ਨੁ, ਣੂ, ਨ (bare consonant ਨ lowest priority)
+  nu: {
+    preferred: ['ਨੂੰ', 'ਨੂ', 'ਨੁ', 'ਣੂ', 'ਨ'],
+    scoreAdjustments: {
+      'ਨੂੰ': 15_000_000,
+      'ਨੂ': 12_000_000,
+      'ਨੁ': 10_000_000,
+      'ਣੂ': 8_000_000,
+      'ਨ': -10_000_000,
+    },
+  },
+
+  // ohna -> ਓਹਨਾਂ above ਓਹਨਾ
+  ohna: {
+    preferred: ['ਓਹਨਾਂ', 'ਓਹਨਾ'],
+    scoreAdjustments: {
+      'ਓਹਨਾਂ': 12_000_000,
+      'ਓਹਨਾ': 8_000_000,
+    },
+  },
+
+  // hai -> ਹੈ
+  hai: {
+    preferred: ['ਹੈ'],
+    scoreAdjustments: {
+      'ਹੈ': 12_000_000,
+    },
+  },
+
+  // banda -> ਬੰਦਾ
+  banda: {
+    preferred: ['ਬੰਦਾ'],
+    scoreAdjustments: {
+      'ਬੰਦਾ': 12_000_000,
+    },
+  },
+
+  // lala -> ਲਾਲਾ
+  lala: {
+    preferred: ['ਲਾਲਾ'],
+    scoreAdjustments: {
+      'ਲਾਲਾ': 12_000_000,
+    },
+  },
+
+  // diya -> ਦੀਆਂ, ਦੀਆ, ਦਿਆ, ਦੀਯਾ, ਡਿਆ
+  diya: {
+    preferred: ['ਦੀਆਂ', 'ਦੀਆ', 'ਦਿਆ', 'ਦੀਯਾ', 'ਡਿਆ'],
+    scoreAdjustments: {
+      'ਦੀਆਂ': 14_000_000,
+      'ਦੀਆ': 12_000_000,
+      'ਦਿਆ': 10_000_000,
+      'ਦੀਯਾ': 8_000_000,
+      'ਡਿਆ': 6_000_000,
+    },
+  },
+
+  // a -> ਆਂ, ਐ, ਆ ; an -> ਆਂ
+  a: {
+    preferred: ['ਆਂ', 'ਐ', 'ਆ'],
+    scoreAdjustments: {
+      'ਆਂ': 14_000_000,
+      'ਐ': 12_000_000,
+      'ਆ': 10_000_000,
+    },
+  },
+  an: {
+    preferred: ['ਆਂ'],
+    scoreAdjustments: {
+      'ਆਂ': 12_000_000,
+    },
+  },
 };
 
 /**

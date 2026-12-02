@@ -1,0 +1,10 @@
+{
+  "name": "auth-gatekeeper",
+  "version": "1.0.0",
+  "description": "Authoritative server-side ALTCHA proof-of-work challenge generator and registration gatekeeper for Akhar Studio",
+  "main": "src/main.js",
+  "type": "module",
+  "dependencies": {
+    "node-appwrite": "^32.1.0"
+  }
+}

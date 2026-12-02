@@ -8,7 +8,11 @@ import path from 'path';
 import fs from 'fs';
 import { FileSystemManager } from '../core/storage/FileSystemManager';
 import { DatabaseManager } from './database/DatabaseManager';
+import { AppwriteCloudManager } from './cloud/AppwriteCloudManager';
+import { AppwriteSyncManager } from './cloud/AppwriteSyncManager';
+import { isTrustedSenderFrame } from './security/ipcSecurity';
 import { ScriptProject, PaperSize, ScriptDraft, SessionRecoveryCheckpoint } from '../types/screenplay';
+import { CustomDictionaryEntry } from '../core/transliteration/customDictionary';
 import { getActiveDraft } from '../core/model/ProjectModel';
 import { generateScreenplayHtml, generateCharacterSheetHtml } from '../core/export/pdfExporter';
 import { validateFontBuffer, EXPECTED_NOTO_SANS_GURMUKHI } from '../core/layout/fontMetrics';
@@ -30,12 +34,31 @@ let fileToOpenOnStartup: string | null = null;
 const userDataPath = app.getPath('userData');
 const fsManager = new FileSystemManager(userDataPath);
 const dbManager = new DatabaseManager(path.join(userDataPath, 'database'));
+const cloudManager = new AppwriteCloudManager(userDataPath);
+const syncManager = new AppwriteSyncManager({
+  dbManager,
+  cloudManager,
+  onStatusChange: (status) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+      mainWindow.webContents.send('sync:status-changed', status);
+    }
+  },
+  onConflict: (conflict) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+      mainWindow.webContents.send('sync:conflict-detected', conflict);
+    }
+  },
+});
 
 async function openFileAndSendToRenderer(filePath: string) {
   try {
-    const project = await fsManager.openProject(filePath);
-    dbManager.saveProject(project);
-    dbManager.recordExternalFile(filePath, project.title, project.id);
+    const actorId = cloudManager.getLocalActorId();
+    const openedProject = await fsManager.openProject(filePath);
+    const project = dbManager.importProject(openedProject, actorId);
+    dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
+    if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+      syncManager.scheduleDebouncedSync();
+    }
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
       mainWindow.webContents.send('app:file-opened', { filePath, project });
     }
@@ -91,6 +114,33 @@ function createWindow() {
       nodeIntegration: false,
       spellcheck: false, // Spellcheck off by default for Punjabi (DEC-020)
     },
+  });
+
+  // Prevent navigation or popup windows to untrusted external origins
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const devOrigin = process.env.VITE_DEV_SERVER_URL
+      ? (() => {
+          try {
+            return new URL(process.env.VITE_DEV_SERVER_URL!).origin;
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    const isAllowed = devOrigin
+      ? (() => {
+          try {
+            return new URL(targetUrl).origin === devOrigin;
+          } catch {
+            return false;
+          }
+        })()
+      : targetUrl.startsWith('file://') &&
+        (targetUrl.endsWith('index.html') || targetUrl.includes('/dist/index.html'));
+    if (!isAllowed) {
+      event.preventDefault();
+    }
   });
 
   // Load from Vite dev server if running, otherwise from packaged dist
@@ -261,38 +311,72 @@ function setupApplicationMenu() {
 }
 
 // IPC Handlers
-ipcMain.handle('storage:new-project', async () => {
-  return dbManager.createProject();
+ipcMain.handle('storage:new-project', async (event) => {
+  assertTrustedSender(event);
+  const created = dbManager.createProject(undefined, cloudManager.getLocalActorId());
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
+  return created;
 });
 
 // Database-First Project Handlers
-ipcMain.handle('db:create-project', async (_event, project?: ScriptProject) => {
-  return dbManager.createProject(project);
+ipcMain.handle('db:create-project', async (event, project?: ScriptProject) => {
+  assertTrustedSender(event);
+  const actorId = cloudManager.getLocalActorId();
+  const created = project
+    ? dbManager.importProject(project, actorId)
+    : dbManager.createProject(undefined, actorId);
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
+  return created;
 });
 
-ipcMain.handle('db:save-project', async (_event, project: ScriptProject) => {
-  dbManager.saveProject(project);
+ipcMain.handle('db:import-project', async (event, project: ScriptProject) => {
+  assertTrustedSender(event);
+  const imported = dbManager.importProject(project, cloudManager.getLocalActorId());
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
+  return imported;
+});
+
+ipcMain.handle('db:save-project', async (event, project: ScriptProject) => {
+  assertTrustedSender(event);
+  dbManager.saveProject(project, cloudManager.getLocalActorId());
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
   return true;
 });
 
-ipcMain.handle('db:get-project', async (_event, id: string) => {
-  return dbManager.getProject(id);
+ipcMain.handle('db:get-project', async (event, id: string) => {
+  assertTrustedSender(event);
+  return dbManager.getProject(id, cloudManager.getLocalActorId());
 });
 
-ipcMain.handle('db:list-projects', async () => {
-  return dbManager.listProjects();
+ipcMain.handle('db:list-projects', async (event) => {
+  assertTrustedSender(event);
+  return dbManager.listProjects(cloudManager.getLocalActorId());
 });
 
-ipcMain.handle('db:delete-project', async (_event, id: string) => {
-  dbManager.deleteProject(id);
+ipcMain.handle('db:delete-project', async (event, id: string) => {
+  assertTrustedSender(event);
+  dbManager.deleteProject(id, cloudManager.getLocalActorId());
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync(500);
+  }
   return true;
 });
 
-ipcMain.handle('app:get-launch-logo-mode', async () => {
+ipcMain.handle('app:get-launch-logo-mode', async (event) => {
+  assertTrustedSender(event);
   return dbManager.getNextLogoScriptMode();
 });
 
-ipcMain.handle('storage:open-file-dialog', async () => {
+ipcMain.handle('storage:open-file-dialog', async (event) => {
+  assertTrustedSender(event);
   if (!mainWindow) return null;
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Open Punjabi Script',
@@ -313,28 +397,42 @@ ipcMain.handle('storage:open-file-dialog', async () => {
   }
 
   const filePath = result.filePaths[0];
-  const project = await fsManager.openProject(filePath);
-  // Database-First: Immediately import into internal SQLite database
-  dbManager.saveProject(project);
-  dbManager.recordExternalFile(filePath, project.title, project.id);
+  const actorId = cloudManager.getLocalActorId();
+  const openedProject = await fsManager.openProject(filePath);
+  // Database-First: Immediately import into internal SQLite database with collision safety
+  const project = dbManager.importProject(openedProject, actorId);
+  dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
   return { filePath, project };
 });
 
-ipcMain.handle('storage:remove-recent-file', async (_event, filePath: string) => {
+ipcMain.handle('storage:remove-recent-file', async (event, filePath: string) => {
+  assertTrustedSender(event);
   dbManager.removeRecentExternalFile(filePath);
   return true;
 });
 
-ipcMain.handle('storage:get-project-data', async (_event, id: string, filePath?: string) => {
+ipcMain.handle('storage:get-project-data', async (event, id: string, filePath?: string) => {
+  assertTrustedSender(event);
+  const actorId = cloudManager.getLocalActorId();
+  if (!dbManager.canAccessProjectOrExternalFile(id, filePath, actorId)) {
+    return null;
+  }
   if (filePath && fs.existsSync(filePath)) {
     return fsManager.openProject(filePath);
   }
-  return dbManager.getProject(id);
+  return dbManager.getProject(id, actorId);
 });
 
-ipcMain.handle('storage:delete-project', async (_event, id: string, filePath?: string) => {
+ipcMain.handle('storage:delete-project', async (event, id: string, filePath?: string) => {
+  assertTrustedSender(event);
   if (id) {
-    dbManager.deleteProject(id);
+    dbManager.deleteProject(id, cloudManager.getLocalActorId());
+    if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+      syncManager.scheduleDebouncedSync(500);
+    }
   }
   if (filePath) {
     dbManager.removeRecentExternalFile(filePath);
@@ -342,21 +440,31 @@ ipcMain.handle('storage:delete-project', async (_event, id: string, filePath?: s
   return true;
 });
 
-ipcMain.handle('storage:open-recent-file', async (_event, filePath: string) => {
-  const project = await fsManager.openProject(filePath);
-  // Database-First: Immediately import into internal SQLite database
-  dbManager.saveProject(project);
-  dbManager.recordExternalFile(filePath, project.title, project.id);
+ipcMain.handle('storage:open-recent-file', async (event, filePath: string) => {
+  assertTrustedSender(event);
+  const actorId = cloudManager.getLocalActorId();
+  const openedProject = await fsManager.openProject(filePath);
+  // Database-First: Immediately import into internal SQLite database with collision safety
+  const project = dbManager.importProject(openedProject, actorId);
+  dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
   return { filePath, project };
 });
 
-ipcMain.handle('storage:save-project', async (_event, filePath: string, project: ScriptProject) => {
+ipcMain.handle('storage:save-project', async (event, filePath: string, project: ScriptProject) => {
+  assertTrustedSender(event);
   // Always update database as single source of truth
-  dbManager.saveProject(project);
+  const actorId = cloudManager.getLocalActorId();
+  dbManager.saveProject(project, actorId);
+  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    syncManager.scheduleDebouncedSync();
+  }
   if (filePath) {
     try {
       await fsManager.saveProjectAtomic(filePath, project);
-      dbManager.recordExternalFile(filePath, project.title, project.id);
+      dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
     } catch {
       // ignore external file write error if detached
     }
@@ -364,7 +472,8 @@ ipcMain.handle('storage:save-project', async (_event, filePath: string, project:
   return true;
 });
 
-ipcMain.handle('storage:save-project-dialog', async (_event, defaultTitle: string, project: ScriptProject) => {
+ipcMain.handle('storage:save-project-dialog', async (event, defaultTitle: string, project: ScriptProject) => {
+  assertTrustedSender(event);
   if (!mainWindow) return null;
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Save Punjabi Script Project',
@@ -380,45 +489,52 @@ ipcMain.handle('storage:save-project-dialog', async (_event, defaultTitle: strin
 
   const filePath = result.filePath;
   await fsManager.saveProjectAtomic(filePath, project);
-  dbManager.recordExternalFile(filePath, project.title, project.id);
+  dbManager.recordExternalFile(filePath, project.title, project.id, cloudManager.getLocalActorId());
   return filePath;
 });
 
-ipcMain.handle('storage:autosave-snapshot', async (_event, project: ScriptProject, filePath?: string) => {
+ipcMain.handle('storage:autosave-snapshot', async (event, project: ScriptProject, filePath?: string) => {
+  assertTrustedSender(event);
   await fsManager.saveRecoverySnapshot(project, filePath);
   return true;
 });
 
-ipcMain.handle('storage:check-recovery', async () => {
+ipcMain.handle('storage:check-recovery', async (event) => {
+  assertTrustedSender(event);
   return await fsManager.checkRecoverySnapshot();
 });
 
-ipcMain.handle('storage:clear-recovery', async () => {
+ipcMain.handle('storage:clear-recovery', async (event) => {
+  assertTrustedSender(event);
   await fsManager.clearRecoverySnapshot();
   return true;
 });
 
 // Stage 1: Session Recovery & Interrupted Session IPC
-ipcMain.handle('app:check-interrupted-session', async () => {
+ipcMain.handle('app:check-interrupted-session', async (event) => {
+  assertTrustedSender(event);
   if (sessionInterruptedOnLaunch && startupRecoveryCheckpoint) {
     return startupRecoveryCheckpoint;
   }
   return null;
 });
 
-ipcMain.handle('app:save-session-checkpoint', async (_event, checkpoint: SessionRecoveryCheckpoint) => {
+ipcMain.handle('app:save-session-checkpoint', async (event, checkpoint: SessionRecoveryCheckpoint) => {
+  assertTrustedSender(event);
   dbManager.saveSessionRecovery(checkpoint);
   return true;
 });
 
-ipcMain.handle('app:clear-session-checkpoint', async () => {
+ipcMain.handle('app:clear-session-checkpoint', async (event) => {
+  assertTrustedSender(event);
   dbManager.clearSessionRecovery();
   startupRecoveryCheckpoint = null;
   sessionInterruptedOnLaunch = false;
   return true;
 });
 
-ipcMain.handle('app:confirm-quit', async () => {
+ipcMain.handle('app:confirm-quit', async (event) => {
+  assertTrustedSender(event);
   isQuitting = true;
   dbManager.setCleanShutdown(true);
   dbManager.clearSessionRecovery();
@@ -430,12 +546,181 @@ ipcMain.handle('app:confirm-quit', async () => {
   return true;
 });
 
-ipcMain.handle('storage:get-recent-projects', async () => {
-  return dbManager.getRecentProjects();
+ipcMain.handle('storage:get-recent-projects', async (event) => {
+  assertTrustedSender(event);
+  return dbManager.getRecentProjects(cloudManager.getLocalActorId());
+});
+
+// Custom Dictionary IPC Handlers (Phase 3 Persistence Hardening)
+ipcMain.handle('dictionary:get-entries', async (event) => {
+  assertTrustedSender(event);
+  return dbManager.getCustomDictionaryEntries();
+});
+
+ipcMain.handle('dictionary:save-entry', async (event, entry: CustomDictionaryEntry) => {
+  assertTrustedSender(event);
+  dbManager.saveCustomDictionaryEntry(entry);
+  return { success: true };
+});
+
+ipcMain.handle('dictionary:delete-entry', async (event, id: string) => {
+  assertTrustedSender(event);
+  const deleted = dbManager.deleteCustomDictionaryEntry(id);
+  return { success: deleted };
+});
+
+ipcMain.handle('dictionary:save-batch', async (event, entries: CustomDictionaryEntry[]) => {
+  assertTrustedSender(event);
+  const result = dbManager.saveCustomDictionaryEntriesBatch(entries);
+  return { success: true, ...result };
+});
+
+function assertTrustedSender(event: Electron.IpcMainInvokeEvent): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    throw new Error('Unauthorized IPC invocation: main application window is unavailable');
+  }
+  const validation = isTrustedSenderFrame(
+    event.sender,
+    mainWindow.webContents,
+    event.senderFrame,
+    mainWindow.webContents.mainFrame,
+    process.env.VITE_DEV_SERVER_URL
+  );
+  if (!validation.trusted) {
+    throw new Error(`Unauthorized IPC invocation: ${validation.reason}`);
+  }
+}
+
+// Phase 2 & 2.1: Main-Process Appwrite Cloud & Authentication Handlers (Hardened)
+ipcMain.handle('cloud:ping', async (event) => {
+  assertTrustedSender(event);
+  return cloudManager.ping();
+});
+
+ipcMain.handle('cloud:human-challenge', async (event) => {
+  assertTrustedSender(event);
+  return await cloudManager.createHumanChallenge();
+});
+
+ipcMain.handle('cloud:forgot-password', async (event, data) => {
+  assertTrustedSender(event);
+  return await cloudManager.createPasswordRecovery(data?.email);
+});
+
+ipcMain.handle('cloud:register', async (event, data) => {
+  assertTrustedSender(event);
+  const res = await cloudManager.register({ ...(data || {}), requireHumanVerification: true });
+  if (res.success && res.user?.emailVerification) {
+    void syncManager.triggerStartupOrAuthSync();
+  }
+  return res;
+});
+
+ipcMain.handle('cloud:login', async (event, data) => {
+  assertTrustedSender(event);
+  const res = await cloudManager.login(data || {});
+  if (res.success && res.user?.emailVerification) {
+    void syncManager.triggerStartupOrAuthSync();
+  }
+  return res;
+});
+
+ipcMain.handle('cloud:logout', async (event) => {
+  assertTrustedSender(event);
+  const res = await cloudManager.logout();
+  syncManager.refreshStatus();
+  return res;
+});
+
+ipcMain.handle('cloud:get-account', async (event) => {
+  assertTrustedSender(event);
+  return cloudManager.getAccount();
+});
+
+ipcMain.handle('cloud:restore-session', async (event) => {
+  assertTrustedSender(event);
+  const res = await cloudManager.restoreSession();
+  if (res.success && (res.user?.emailVerification || res.state === 'offline_unverified')) {
+    void syncManager.triggerStartupOrAuthSync();
+  }
+  return res;
+});
+
+ipcMain.handle('cloud:get-session-status', async (event) => {
+  assertTrustedSender(event);
+  return cloudManager.getSessionStatus();
+});
+
+ipcMain.handle('cloud:create-email-verification-otp', async (event) => {
+  assertTrustedSender(event);
+  return cloudManager.createEmailVerificationOTP();
+});
+
+ipcMain.handle('cloud:verify-email-otp', async (event, data) => {
+  assertTrustedSender(event);
+  const res = await cloudManager.verifyEmailOTP(data || {});
+  if (res.success && res.user?.emailVerification) {
+    void syncManager.triggerStartupOrAuthSync();
+  }
+  return res;
+});
+
+// Phase 4: Main-Process Cloud Synchronisation Handlers (Guarded with assertTrustedSender)
+ipcMain.handle('sync:network-status-changed', async (event, isOnline: boolean) => {
+  assertTrustedSender(event);
+  syncManager.handleConnectivityChange(Boolean(isOnline));
+  return true;
+});
+
+ipcMain.handle('sync:get-status', async (event) => {
+  assertTrustedSender(event);
+  return syncManager.getStatusReport();
+});
+
+ipcMain.handle('sync:toggle', async (event, enabled: boolean) => {
+  assertTrustedSender(event);
+  return syncManager.setEnabled(Boolean(enabled));
+});
+
+ipcMain.handle('sync:trigger-now', async (event) => {
+  assertTrustedSender(event);
+  return syncManager.processSyncQueue();
+});
+
+ipcMain.handle('sync:get-initial-comparison', async (event) => {
+  assertTrustedSender(event);
+  return syncManager.getInitialSyncComparison();
+});
+
+ipcMain.handle('sync:perform-initial-sync', async (event, options) => {
+  assertTrustedSender(event);
+  return syncManager.performInitialSync(options || {});
+});
+
+ipcMain.handle('sync:get-conflicts', async (event, projectId?: string) => {
+  assertTrustedSender(event);
+  return dbManager.getConflicts(
+    typeof projectId === 'string' ? projectId : undefined,
+    cloudManager.getCurrentUser()?.id ?? null
+  );
+});
+
+ipcMain.handle('sync:resolve-conflict', async (event, data: { conflictId: string; choice: any }) => {
+  assertTrustedSender(event);
+  if (!data?.conflictId || !data?.choice) {
+    return { success: false, error: 'Invalid conflict resolution arguments' };
+  }
+  return syncManager.resolveConflict(data.conflictId, data.choice);
+});
+
+ipcMain.handle('sync:get-device-id', async (event) => {
+  assertTrustedSender(event);
+  return syncManager.getDeviceId();
 });
 
 // Full Database Backup Dialog Handlers (SQLite Online Backup API)
-ipcMain.handle('storage:export-database-backup-dialog', async () => {
+ipcMain.handle('storage:export-database-backup-dialog', async (event) => {
+  assertTrustedSender(event);
   if (!mainWindow) return { canceled: true };
   const dateStr = new Date().toISOString().split('T')[0];
   const defaultFilename = `AkharStudio_Backup_${dateStr}.akharbackup`;
@@ -462,7 +747,8 @@ ipcMain.handle('storage:export-database-backup-dialog', async () => {
   }
 });
 
-ipcMain.handle('storage:import-database-backup-dialog', async () => {
+ipcMain.handle('storage:import-database-backup-dialog', async (event) => {
+  assertTrustedSender(event);
   if (!mainWindow) return { canceled: true };
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Restore Database Backup',
@@ -486,7 +772,8 @@ ipcMain.handle('storage:import-database-backup-dialog', async () => {
   }
 });
 
-ipcMain.handle('window:set-title', (_event, title: string) => {
+ipcMain.handle('window:set-title', (event, title: string) => {
+  assertTrustedSender(event);
   if (mainWindow) {
     mainWindow.setTitle(`${title} — AkharStudio`);
   }
@@ -516,12 +803,12 @@ function getEmbeddedFontBase64(fontName: string): string | undefined {
 ipcMain.handle(
   'export:pdf',
   async (
-    _event,
+    event,
     options: {
       project: ScriptProject;
       paperSize: PaperSize;
       includeTitlePage: boolean;
-      exportArea?: 'entire_script' | 'selected_pages' | 'highlighted_text' | 'character_sheet';
+      exportArea?: 'entire_script' | 'selected_pages' | 'selected_scenes' | 'highlighted_text' | 'character_sheet';
       pageRanges?: string;
       customDraft?: ScriptDraft;
       password?: string;
@@ -530,12 +817,16 @@ ipcMain.handle(
       paginationResult?: PaginationResult;
     }
   ) => {
+    assertTrustedSender(event);
     if (!mainWindow) return { canceled: true };
 
     // 1. Immutable snapshot of project data (EXPORT-01)
     const snapshotProject: ScriptProject = JSON.parse(JSON.stringify(options.project));
-    const activeDraft = options.customDraft || getActiveDraft(snapshotProject);
     const exportArea = options.exportArea || 'entire_script';
+    if (exportArea === 'selected_scenes' && (!options.customDraft || options.customDraft.blocks.length === 0)) {
+      throw new Error('Cannot export selected scenes PDF: no valid scenes were provided.');
+    }
+    const activeDraft = options.customDraft || getActiveDraft(snapshotProject);
 
     // 2. Prompt user with native Save Dialog tailored to export area
     let defaultFilename = `${(snapshotProject.title || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')}.pdf`;
@@ -547,6 +838,9 @@ ipcMain.handle(
     } else if (exportArea === 'highlighted_text') {
       defaultFilename = `${(snapshotProject.title || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')}_Selection.pdf`;
       dialogTitle = 'Export Selected Text PDF';
+    } else if (exportArea === 'selected_scenes') {
+      defaultFilename = `${(snapshotProject.title || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')} (selected scenes).pdf`;
+      dialogTitle = 'Export Selected Scenes PDF';
     } else if (exportArea === 'selected_pages' && options.pageRanges) {
       defaultFilename = `${(snapshotProject.title || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')}_Pages_${options.pageRanges.replace('-', '_to_')}.pdf`;
       dialogTitle = `Export Selected Pages (${options.pageRanges}) PDF`;
@@ -672,7 +966,8 @@ ipcMain.handle(
 );
 
 // Plain Text Export Dialog & Save Handler (EXPORT-01)
-ipcMain.handle('export:text-file', async (_event, defaultTitle: string, content: string) => {
+ipcMain.handle('export:text-file', async (event, defaultTitle: string, content: string) => {
+  assertTrustedSender(event);
   if (!mainWindow) return { canceled: true };
   const filename = `${(defaultTitle || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')}.txt`;
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -690,7 +985,8 @@ ipcMain.handle('export:text-file', async (_event, defaultTitle: string, content:
 });
 
 // Fountain Export Dialog & Save Handler (EXPORT-02, TM-16)
-ipcMain.handle('export:fountain-file', async (_event, defaultTitle: string, content: string) => {
+ipcMain.handle('export:fountain-file', async (event, defaultTitle: string, content: string) => {
+  assertTrustedSender(event);
   if (!mainWindow) return { canceled: true };
   const filename = `${(defaultTitle || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')}.fountain`;
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -711,7 +1007,8 @@ ipcMain.handle('export:fountain-file', async (_event, defaultTitle: string, cont
 });
 
 // Fountain Import Dialog Handler (EXPORT-02, TM-16)
-ipcMain.handle('import:fountain-dialog', async () => {
+ipcMain.handle('import:fountain-dialog', async (event) => {
+  assertTrustedSender(event);
   if (!mainWindow) return null;
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Import Fountain Screenplay',
@@ -732,7 +1029,8 @@ ipcMain.handle('import:fountain-dialog', async () => {
 });
 
 // Native Project Bundle Export (STORE-02, T-11)
-ipcMain.handle('storage:export-bundle-dialog', async (_event, defaultTitle: string, project: ScriptProject) => {
+ipcMain.handle('storage:export-bundle-dialog', async (event, defaultTitle: string, project: ScriptProject) => {
+  assertTrustedSender(event);
   if (!mainWindow) return { canceled: true };
   const filename = `${(defaultTitle || 'Screenplay').replace(/[\\/:*?"<>|]/g, '_')}.scriptproject`;
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -751,7 +1049,8 @@ ipcMain.handle('storage:export-bundle-dialog', async (_event, defaultTitle: stri
 });
 
 // Native Project Bundle Import Dialog (STORE-02, T-11)
-ipcMain.handle('storage:import-bundle-dialog', async () => {
+ipcMain.handle('storage:import-bundle-dialog', async (event) => {
+  assertTrustedSender(event);
   if (!mainWindow) return null;
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Import Native Project Bundle',
@@ -773,6 +1072,23 @@ ipcMain.handle('storage:import-bundle-dialog', async () => {
 
 // App Lifecycle
 app.whenReady().then(async () => {
+  // Phase 2: Attempt to restore persistent session from Electron safeStorage on startup
+  try {
+    const sessionResult = await cloudManager.restoreSession();
+    if (sessionResult.user) {
+      console.info(
+        `[AppwriteCloudManager] Active session restored for ${sessionResult.user.email} (${sessionResult.user.id})`
+      );
+      if (sessionResult.user.emailVerification) {
+        void syncManager.triggerStartupOrAuthSync();
+      }
+    } else if (sessionResult.state === 'offline_unverified') {
+      void syncManager.triggerStartupOrAuthSync();
+    }
+  } catch (err) {
+    console.warn('[AppwriteCloudManager] Session restore on startup:', err);
+  }
+
   try {
     await dbManager.migrateLegacyFiles(path.join(userDataPath, 'recent-projects.json'));
   } catch (err) {
@@ -815,6 +1131,7 @@ app.on('before-quit', (e) => {
 });
 
 app.on('will-quit', () => {
+  syncManager.dispose();
   if (isQuitting) {
     dbManager.setCleanShutdown(true);
   }

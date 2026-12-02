@@ -6,7 +6,7 @@
 import React, { useEffect, useRef, useState, useCallback, useImperativeHandle } from 'react';
 import { EditorState, Transaction, Selection, Plugin, PluginKey } from 'prosemirror-state';
 import { EditorView, Decoration, DecorationSet } from 'prosemirror-view';
-import { history } from 'prosemirror-history';
+import { history, undo as pmUndo, redo as pmRedo } from 'prosemirror-history';
 import { toggleMark } from 'prosemirror-commands';
 import { Mark, Fragment, Slice, Node as PMNode } from 'prosemirror-model';
 
@@ -108,6 +108,10 @@ export interface ProseMirrorEditorHandle {
   setBlockComment: (comment: string) => void;
   getCursorCoords?: () => { top: number; bottom: number; left: number; right: number } | null;
   scrollCursorIntoView?: () => void;
+  focusBlockById?: (blockId: string) => boolean;
+  syncWithDraft?: (newDraft: ScriptDraft) => void;
+  undo?: () => boolean;
+  redo?: () => boolean;
 }
 
 export interface PaginationEngineStatus {
@@ -376,6 +380,28 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
           viewRef.current.focus();
         }
       },
+      focusBlockById: (blockId: string) => {
+        const view = viewRef.current;
+        if (!view || !blockId) return false;
+        let targetPos: number | null = null;
+        view.state.doc.descendants((node, pos) => {
+          if (targetPos !== null) return false;
+          if (node.attrs && node.attrs.id === blockId) {
+            targetPos = pos;
+            return false;
+          }
+          return true;
+        });
+        if (targetPos === null) return false;
+        const resolved = view.state.doc.resolve(Math.min(targetPos + 1, view.state.doc.content.size));
+        const tr = view.state.tr.setSelection(Selection.near(resolved)).scrollIntoView();
+        view.dispatch(tr);
+        const domEl = view.dom.querySelector(`[data-block-id="${CSS?.escape ? CSS.escape(blockId) : blockId}"]`);
+        if (domEl && typeof (domEl as HTMLElement).scrollIntoView === 'function') {
+          (domEl as HTMLElement).scrollIntoView({ behavior: 'auto', block: 'center' });
+        }
+        return true;
+      },
       insertText: (text: string) => {
         const view = viewRef.current;
         if (!view) return;
@@ -626,6 +652,24 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
         if (!view) return;
         view.dispatch(view.state.tr.scrollIntoView());
       },
+      syncWithDraft: (newDraft: ScriptDraft) => {
+        const view = viewRef.current;
+        if (!view) return;
+        draftRef.current = newDraft;
+        const newDoc = draftToProseMirrorDoc(newDraft);
+        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, newDoc.content);
+        view.dispatch(tr);
+      },
+      undo: () => {
+        const view = viewRef.current;
+        if (!view) return false;
+        return pmUndo(view.state, view.dispatch);
+      },
+      redo: () => {
+        const view = viewRef.current;
+        if (!view) return false;
+        return pmRedo(view.state, view.dispatch);
+      },
     }));
 
     const highlightSettingRef = useRef(highlightCharacters);
@@ -818,9 +862,10 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
               }
 
               const selectedSet = new Set(cfg.selectedCharacters.map((c) => c.toUpperCase().trim()));
-              const color = cfg.color || 'rgba(167, 139, 250, 0.35)';
+              const defaultColor = cfg.color || 'rgba(167, 139, 250, 0.35)';
               const decos: Decoration[] = [];
               let currentSpeaker: string | null = null;
+              let currentSpeakerColor = defaultColor;
 
               state.doc.forEach((node, offset) => {
                 if (node.type.name !== 'screenplay_block') return;
@@ -834,11 +879,14 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
                   const charName = normalizeCharacterName(text);
                   if (charName && selectedSet.has(charName)) {
                     currentSpeaker = charName;
+                    const charColor =
+                      (cfg.characterColors && cfg.characterColors[charName]) || defaultColor;
+                    currentSpeakerColor = charColor;
                     if (node.content.size > 0) {
                       decos.push(
                         Decoration.inline(offset + 1, offset + 1 + node.content.size, {
                           class: 'character-highlight-text',
-                          style: `background-color: ${color}; border-radius: 3px; padding: 2px 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone;`,
+                          style: `background-color: ${charColor}; border-radius: 3px; padding: 2px 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone;`,
                         })
                       );
                     }
@@ -850,7 +898,7 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
                     decos.push(
                       Decoration.inline(offset + 1, offset + 1 + node.content.size, {
                         class: 'character-highlight-text',
-                        style: `background-color: ${color}; border-radius: 3px; padding: 2px 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone;`,
+                        style: `background-color: ${currentSpeakerColor}; border-radius: 3px; padding: 2px 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone;`,
                       })
                     );
                   }

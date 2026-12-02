@@ -21,13 +21,36 @@ export interface TSVImportResult {
 }
 
 export class CustomDictionary {
-  private static STORAGE_KEY = 'punjabi_custom_dict';
+  public static STORAGE_KEY = 'punjabi_custom_dict';
+  public static MIGRATION_FLAG_KEY = 'punjabi_custom_dict_migrated';
   private entries: Map<string, CustomDictionaryEntry> = new Map();
   // Reverse lookup: normalized Roman alias -> entry ID
   private aliasMap: Map<string, string> = new Map();
+  private listeners: Set<(entries: CustomDictionaryEntry[]) => void> = new Set();
 
   constructor() {
     this.load();
+  }
+
+  /**
+   * Subscribe to custom dictionary changes. Returns an unsubscribe function.
+   */
+  public subscribe(listener: (entries: CustomDictionaryEntry[]) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    const all = this.getAllEntries();
+    for (const listener of this.listeners) {
+      try {
+        listener(all);
+      } catch (e) {
+        console.warn('CustomDictionary listener error:', e);
+      }
+    }
   }
 
   /**
@@ -42,6 +65,125 @@ export class CustomDictionary {
    */
   public static normalizeGurmukhi(text: string): string {
     return text.trim().normalize('NFC');
+  }
+
+  /**
+   * Validates and sanitizes a legacy custom dictionary entry.
+   * Returns null if malformed or unusable.
+   */
+  public static sanitizeLegacyEntry(raw: any): CustomDictionaryEntry | null {
+    if (!raw || typeof raw !== 'object') return null;
+    if (typeof raw.gurmukhi !== 'string') return null;
+    const normGurmukhi = CustomDictionary.normalizeGurmukhi(raw.gurmukhi);
+    if (!normGurmukhi) return null;
+
+    let rawAliases: any[] = [];
+    if (Array.isArray(raw.aliases)) {
+      rawAliases = raw.aliases;
+    } else if (typeof raw.aliases === 'string') {
+      rawAliases = raw.aliases.split(/[,;|]/);
+    }
+    const normAliases = Array.from(
+      new Set(
+        rawAliases
+          .filter((a) => typeof a === 'string')
+          .map((a) => CustomDictionary.normalizeRoman(a))
+          .filter((a) => a.length > 0)
+      )
+    );
+    if (normAliases.length === 0) return null;
+
+    const now = Date.now();
+    const id =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : `custom_${now}_${Math.random().toString(36).slice(2, 8)}`;
+
+    return {
+      id,
+      gurmukhi: normGurmukhi,
+      aliases: normAliases,
+      notes: typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : undefined,
+      createdAt: typeof raw.createdAt === 'number' && !isNaN(raw.createdAt) ? raw.createdAt : now,
+      updatedAt: typeof raw.updatedAt === 'number' && !isNaN(raw.updatedAt) ? raw.updatedAt : now,
+    };
+  }
+
+  /**
+   * Synchronize with SQLite database and perform idempotent migration from localStorage.
+   */
+  public async syncWithDatabase(): Promise<void> {
+    const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+    if (!electronAPI || !electronAPI.getCustomDictionaryEntries) {
+      return;
+    }
+
+    try {
+      // 1. Fetch current authoritative entries from SQLite
+      let dbEntries: CustomDictionaryEntry[] = await electronAPI.getCustomDictionaryEntries();
+
+      // 2. Check if migration from localStorage is needed
+      let legacyRaw: string | null = null;
+      if (typeof localStorage !== 'undefined') {
+        try {
+          legacyRaw = localStorage.getItem(CustomDictionary.STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+
+      const migrationDone =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem(CustomDictionary.MIGRATION_FLAG_KEY) === 'true';
+
+      if (legacyRaw && !migrationDone) {
+        try {
+          const parsed = JSON.parse(legacyRaw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const validLegacyEntries: CustomDictionaryEntry[] = [];
+            for (const item of parsed) {
+              const sanitized = CustomDictionary.sanitizeLegacyEntry(item);
+              if (sanitized) {
+                validLegacyEntries.push(sanitized);
+              }
+            }
+
+            if (validLegacyEntries.length > 0 && electronAPI.saveCustomDictionaryBatch) {
+              // Save to SQLite in batch (INSERT OR REPLACE prevents duplicates)
+              await electronAPI.saveCustomDictionaryBatch(validLegacyEntries);
+
+              // Re-fetch to verify database persistence before marking complete
+              const verifiedEntries: CustomDictionaryEntry[] =
+                await electronAPI.getCustomDictionaryEntries();
+              if (verifiedEntries.length >= validLegacyEntries.length) {
+                // Successfully verified in SQLite!
+                localStorage.setItem(CustomDictionary.MIGRATION_FLAG_KEY, 'true');
+                dbEntries = verifiedEntries;
+              }
+            } else {
+              localStorage.setItem(CustomDictionary.MIGRATION_FLAG_KEY, 'true');
+            }
+          } else {
+            localStorage.setItem(CustomDictionary.MIGRATION_FLAG_KEY, 'true');
+          }
+        } catch (err) {
+          console.warn('Failed to parse legacy custom dictionary for migration:', err);
+        }
+      }
+
+      // 3. Update in-memory state with SQLite authoritative entries
+      if (dbEntries && Array.isArray(dbEntries)) {
+        this.entries.clear();
+        this.aliasMap.clear();
+        for (const entry of dbEntries) {
+          this.setInternal(entry);
+        }
+        this.save();
+        this.notify();
+      }
+    } catch (err) {
+      console.error('Failed to sync CustomDictionary with SQLite:', err);
+    }
   }
 
   /**
@@ -64,10 +206,11 @@ export class CustomDictionary {
         console.warn('Failed to load custom dictionary from localStorage:', err);
       }
     }
+    this.notify();
   }
 
   /**
-   * Save entries to localStorage
+   * Save entries to localStorage cache
    */
   public save(): void {
     if (typeof localStorage !== 'undefined') {
@@ -171,6 +314,8 @@ export class CustomDictionary {
 
     this.setInternal(entry);
     this.save();
+    this.persistEntryToDatabase(entry);
+    this.notify();
     return entry;
   }
 
@@ -218,8 +363,10 @@ export class CustomDictionary {
           conflict.aliases = conflict.aliases.filter((a) => a !== alias);
           if (conflict.aliases.length === 0) {
             this.entries.delete(conflict.id);
+            this.persistDeleteToDatabase(conflict.id);
           } else {
             conflict.updatedAt = Date.now();
+            this.persistEntryToDatabase(conflict);
           }
         }
       }
@@ -239,6 +386,8 @@ export class CustomDictionary {
 
     this.setInternal(existing);
     this.save();
+    this.persistEntryToDatabase(existing);
+    this.notify();
     return existing;
   }
 
@@ -256,7 +405,44 @@ export class CustomDictionary {
     }
     this.entries.delete(id);
     this.save();
+    this.persistDeleteToDatabase(id);
+    this.notify();
     return true;
+  }
+
+  /**
+   * Get an entry by ID
+   */
+  public getEntry(id: string): CustomDictionaryEntry | null {
+    return this.entries.get(id) || null;
+  }
+
+  /**
+   * Restore a previously deleted entry (e.g. for Undo)
+   */
+  public restoreEntry(entry: CustomDictionaryEntry): void {
+    this.setInternal(entry);
+    this.save();
+    this.persistEntryToDatabase(entry);
+    this.notify();
+  }
+
+  private persistEntryToDatabase(entry: CustomDictionaryEntry): void {
+    const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+    if (electronAPI?.saveCustomDictionaryEntry) {
+      electronAPI.saveCustomDictionaryEntry(entry).catch((err: any) => {
+        console.error('Failed to persist custom dictionary entry to SQLite:', err);
+      });
+    }
+  }
+
+  private persistDeleteToDatabase(id: string): void {
+    const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+    if (electronAPI?.deleteCustomDictionaryEntry) {
+      electronAPI.deleteCustomDictionaryEntry(id).catch((err: any) => {
+        console.error('Failed to delete custom dictionary entry from SQLite:', err);
+      });
+    }
   }
 
   /**

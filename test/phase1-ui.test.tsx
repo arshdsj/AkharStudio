@@ -325,16 +325,16 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
         />
       );
 
-      // Verify switches exist with role="switch"
-      const switches = screen.getAllByRole('switch');
-      expect(switches.length).toBeGreaterThanOrEqual(2);
-
-      const wordCountSwitch = switches[0] as HTMLInputElement;
+      // Verify word count switch in Settings tab (relocated in Phase 4)
+      fireEvent.click(screen.getByRole('tab', { name: /Settings/i }));
+      const wordCountSwitch = screen.getByRole('switch', { name: /Show word count/i }) as HTMLInputElement;
       expect(wordCountSwitch.checked).toBe(true);
       fireEvent.click(wordCountSwitch);
       expect(onToggleWordCount).toHaveBeenCalledWith(false);
 
-      const highlightSwitch = switches[1] as HTMLInputElement;
+      // Verify character highlighting switch in Tools tab
+      fireEvent.click(screen.getByRole('tab', { name: /Tools/i }));
+      const highlightSwitch = screen.getByRole('switch', { name: /Highlight characters/i }) as HTMLInputElement;
       expect(highlightSwitch.checked).toBe(false);
       fireEvent.click(highlightSwitch);
       expect(onHighlightCharactersSettingChange).toHaveBeenCalledWith(

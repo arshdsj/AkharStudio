@@ -17,6 +17,7 @@ import { exportToFountain, hasGurmukhi } from '../src/core/export/fountainExport
 import { importFromFountain } from '../src/core/export/fountainImporter';
 import { exportProjectBundle, importProjectBundle } from '../src/core/storage/projectBundle';
 import { createDefaultProject } from '../src/core/model/ProjectModel';
+import { filterDraftBySceneIds } from '../src/core/model/sceneManager';
 import { ScriptDraft, TitleMetadata, ScriptProject, ScreenplayBlock } from '../src/types/screenplay';
 import { createPaginationEngine } from '../src/core/layout/paginationEngine';
 import { draftToLayoutBlocks } from '../src/core/layout/paginationAdapter';
@@ -1014,6 +1015,121 @@ describe('Phase 4: Certified Export & Interchange (W4 & W5b)', () => {
       expect(page2Text).toContain('EXT. COURTYARD - CONTINUOUS');
       expect(page2Text).toContain('Action line 15 on page 2.');
       expect(page2Text).not.toContain('INT. HAVELI - DAY');
+    });
+  });
+
+  describe('Selected-Scenes TXT, Fountain & Native Project Integration (Stage 2.3)', () => {
+    const createMultiSceneProject = (): ScriptProject => {
+      const proj = createDefaultProject();
+      proj.title = 'Baba Balak Nath';
+      proj.metadata = {
+        title: 'Baba Balak Nath',
+        author: 'Arshdeep',
+        basedOn: 'Original Story',
+        contact: 'arsh@example.com',
+        rights: '2026',
+      };
+      proj.revision = 7;
+      proj.lastSavedRevision = 5;
+      proj.drafts = [
+        {
+          id: 'draft-main',
+          name: 'Master Draft',
+          isMain: true,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          modifiedAt: '2026-01-02T00:00:00.000Z',
+          blocks: [
+            { id: 's1', type: 'scene_heading', text: '1 EXT. VILLAGE GATE - DAWN' },
+            { id: 'a1', type: 'action', text: 'Morning mist blankets the gate.' },
+            { id: 's2', type: 'scene_heading', text: '2 INT. KITCHEN - DAY' },
+            { id: 'a2', type: 'action', text: 'Unselected kitchen dialogue.' },
+            { id: 's14a', type: 'scene_heading', text: '14A INT. DHARAMSHALA - NIGHT' },
+            { id: 'c14a', type: 'character', text: 'ਜੱਸੀ' },
+            { id: 'd14a', type: 'dialogue', text: 'ਗੱਡੀ ਅਜੇ ਨਹੀਂ ਆਈ?' },
+          ],
+        },
+        {
+          id: 'draft-secondary',
+          name: 'Alternate Draft',
+          isMain: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          modifiedAt: '2026-01-01T00:00:00.000Z',
+          blocks: [
+            { id: 'sec-1', type: 'scene_heading', text: 'SECRET SECONDARY SCENE' },
+            { id: 'sec-2', type: 'action', text: 'Should never leak into scoped bundle.' },
+          ],
+        },
+      ];
+      proj.activeDraftId = 'draft-main';
+      return proj;
+    };
+
+    it('exports Plain Text (.txt) for selected scenes with no title page, preserving order and 14A heading', () => {
+      const proj = createMultiSceneProject();
+      const filtered = filterDraftBySceneIds(proj.drafts[0], ['s14a', 's1']);
+      expect(filtered.selectedSceneCount).toBe(2);
+
+      const txt = exportToPlainText(filtered.draft, proj.metadata, { includeTitlePage: false });
+      expect(txt).toContain('1 EXT. VILLAGE GATE - DAWN');
+      expect(txt).toContain('14A INT. DHARAMSHALA - NIGHT');
+      expect(txt).toContain('ਗੱਡੀ ਅਜੇ ਨਹੀਂ ਆਈ?');
+      expect(txt).not.toContain('INT. KITCHEN - DAY');
+      expect(txt).not.toContain('Unselected kitchen dialogue.');
+      expect(txt).not.toContain('======================================================================');
+      expect(txt.indexOf('1 EXT. VILLAGE GATE - DAWN')).toBeLessThan(
+        txt.indexOf('14A INT. DHARAMSHALA - NIGHT')
+      );
+
+      // Empty/stale selection guard
+      const stale = filterDraftBySceneIds(proj.drafts[0], ['nonexistent']);
+      expect(stale.selectedSceneCount).toBe(0);
+      expect(stale.draft.blocks).toHaveLength(0);
+    });
+
+    it('exports Fountain (.fountain) for selected scenes, retaining metadata header and @ cues', () => {
+      const proj = createMultiSceneProject();
+      const filtered = filterDraftBySceneIds(proj.drafts[0], ['s14a', 's1']);
+
+      const fountain = exportToFountain(filtered.draft, proj.metadata);
+      expect(fountain).toContain('Title: Baba Balak Nath');
+      expect(fountain).toContain('Author: Arshdeep');
+      expect(fountain).toContain('.1 EXT. VILLAGE GATE - DAWN');
+      expect(fountain).toContain('.14A INT. DHARAMSHALA - NIGHT');
+      expect(fountain).toContain('@ਜੱਸੀ');
+      expect(fountain).not.toContain('INT. KITCHEN - DAY');
+      expect(fountain).not.toContain('Unselected kitchen dialogue.');
+      expect(fountain.indexOf('.1 EXT. VILLAGE GATE - DAWN')).toBeLessThan(
+        fountain.indexOf('.14A INT. DHARAMSHALA - NIGHT')
+      );
+    });
+
+    it('exports Native Project (.scriptproject) containing only the filtered active draft without mutating live project', () => {
+      const liveProject = createMultiSceneProject();
+      const liveSnapshotBefore = JSON.stringify(liveProject);
+
+      const cloned: ScriptProject = JSON.parse(JSON.stringify(liveProject));
+      const activeInClone = cloned.drafts.find((d) => d.id === cloned.activeDraftId)!;
+      const filtered = filterDraftBySceneIds(activeInClone, ['s14a']);
+      cloned.drafts = [filtered.draft];
+      cloned.activeDraftId = filtered.draft.id;
+
+      const json = exportProjectBundle(cloned);
+      const reimported = importProjectBundle(json, false);
+
+      expect(reimported.id).toBe(liveProject.id);
+      expect(reimported.schemaVersion).toBe(liveProject.schemaVersion);
+      expect(reimported.metadata).toEqual(liveProject.metadata);
+      expect(reimported.settings).toEqual(liveProject.settings);
+      expect(reimported.revision).toBe(7);
+      expect(reimported.lastSavedRevision).toBe(5);
+      expect(reimported.drafts).toHaveLength(1);
+      expect(reimported.activeDraftId).toBe('draft-main');
+      expect(reimported.drafts[0].blocks.map((b) => b.id)).toEqual(['s14a', 'c14a', 'd14a']);
+      expect(json).not.toContain('SECRET SECONDARY SCENE');
+      expect(json).not.toContain('Unselected kitchen dialogue.');
+
+      // Live project and its secondary drafts remain completely untouched
+      expect(JSON.stringify(liveProject)).toBe(liveSnapshotBefore);
     });
   });
 });

@@ -263,8 +263,10 @@ export function generateUnifiedScreenplayPdfHtml(
   const highlightColor = highlightCfg?.color || 'rgba(167, 139, 250, 0.35)';
 
   const highlightedBlockIds = new Set<string>();
+  const highlightedBlockColors = new Map<string, string>();
   if (isHighlightActive) {
     let currentSpeaker: string | null = null;
+    let currentSpeakerColor = highlightColor;
     for (const block of draft.blocks) {
       if (block.type === 'scene_heading') {
         currentSpeaker = null;
@@ -272,12 +274,17 @@ export function generateUnifiedScreenplayPdfHtml(
         const charName = normalizeCharacterName(block.text);
         if (charName && selectedCharSet.has(charName)) {
           currentSpeaker = charName;
+          const charColor =
+            (highlightCfg?.characterColors && highlightCfg.characterColors[charName]) || highlightColor;
+          currentSpeakerColor = charColor;
           highlightedBlockIds.add(block.id);
+          highlightedBlockColors.set(block.id, charColor);
         } else {
           currentSpeaker = null;
         }
       } else if (currentSpeaker && (block.type === 'dialogue' || block.type === 'parenthetical')) {
         highlightedBlockIds.add(block.id);
+        highlightedBlockColors.set(block.id, currentSpeakerColor);
       } else {
         currentSpeaker = null;
       }
@@ -396,9 +403,10 @@ export function generateUnifiedScreenplayPdfHtml(
                 const formattedContent = s.line
                   ? renderFormattedLineText(s.line.text, s.line.markRuns)
                   : escapeHtml(s.presentationText || '');
+                const blockBg = highlightedBlockColors.get(currentBlockId) || highlightColor;
                 const content =
                   isHighlighted && formattedContent
-                    ? `<span class="character-highlight" style="background-color: ${highlightColor}; -webkit-print-color-adjust: exact; print-color-adjust: exact; border-radius: 2px; padding: 1px 3px;">${formattedContent}</span>`
+                    ? `<span class="character-highlight" style="background-color: ${blockBg}; -webkit-print-color-adjust: exact; print-color-adjust: exact; border-radius: 2px; padding: 1px 3px;">${formattedContent}</span>`
                     : formattedContent;
                 return `<div class="screenplay-line">${content || '&nbsp;'}</div>`;
               })

@@ -1,35 +1,30 @@
 /**
- * WelcomeScreen.tsx - Visually stunning, immersive Launch & Welcome Experience
- * Adheres strictly to the Script Editor Design System (tokens.css, components.css, themes.css)
- *
- * Enhancements:
- * - Layered motion & entrance choreography with smooth spring-like bezier curves
- * - Luminous ambient aura & backdrop glass styling
- * - Ultra-responsive instant tooltips for backup & utility icons (no delayed native tooltips)
- * - Hero branding with interactive script switching
- * - Exactly ONE instance of the primary action: "New Screenplay" (.ds-btn--primary in footer)
- * - Clear distinction of internal database vs external files
+ * WelcomeScreen.tsx - Launcher Welcome Screen (v2)
+ * Implements Akhar Studio welcome-spec.md and welcome.css.
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  FilePlus,
-  FolderOpen,
-  Database,
+  Plus,
+  Folder,
   FileText,
-  ArchiveRestore,
-  Download,
-  ChevronRight,
-  X,
-  Sparkles,
+  Upload,
   Trash2,
-  FileDown,
+  MoreHorizontal,
+  X,
 } from 'lucide-react';
-import { AkharStudioLogo } from './AkharStudioLogo';
 import { Tooltip } from './Tooltip';
+import iconSvg from '../../../assets/icon.svg';
 import { RecentProject } from '../../types/screenplay';
 import { APP_VERSION, APP_AUTHOR } from '../../core/version';
 import { useModalTransition } from '../hooks/useModalTransition';
+
+const LAST_BACKUP_STORAGE_KEY = 'akhar_last_backup_at';
+
+export interface WelcomeTemplate {
+  id: string;
+  name: string;
+}
 
 interface WelcomeScreenProps {
   isOpen?: boolean;
@@ -45,6 +40,56 @@ interface WelcomeScreenProps {
   onDeleteProjectDirectly?: (project: RecentProject) => void;
   canDismiss?: boolean;
   onDismiss?: () => void;
+  lastBackup?: string | Date | null;
+  templates?: WelcomeTemplate[];
+  onNewFromTemplate?: (templateId: string) => void;
+}
+
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+function diffDays(isoOrDate: string | Date, now = new Date()): number {
+  const date = new Date(isoOrDate);
+  if (Number.isNaN(date.getTime())) return 0;
+  return Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+}
+
+function formatRelDate(iso: string, now = new Date()): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const k = diffDays(date, now);
+  if (k <= 0) return 'Today';
+  if (k === 1) return 'Yesterday';
+  if (k < 7) {
+    return date.toLocaleDateString('en-GB', { weekday: 'long' });
+  }
+  const opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' };
+  if (date.getFullYear() !== now.getFullYear()) {
+    opts.year = 'numeric';
+  }
+  return date.toLocaleDateString('en-GB', opts);
+}
+
+function formatAgo(isoOrDate: string | Date): string {
+  const k = diffDays(isoOrDate);
+  if (k <= 0) return 'today';
+  if (k === 1) return 'yesterday';
+  if (k < 60) return `${k} days ago`;
+  return `${Math.round(k / 30)} months ago`;
+}
+
+function getRecencyGroup(iso: string): 'Today' | 'This week' | 'Earlier' {
+  const k = diffDays(iso);
+  if (k <= 0) return 'Today';
+  if (k < 7) return 'This week';
+  return 'Earlier';
+}
+
+function formatPlural(count: number, singular: string, plural: string): string {
+  return `${count.toLocaleString('en-US')} ${count === 1 ? singular : plural}`;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
@@ -61,22 +106,104 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onDeleteProjectDirectly,
   canDismiss = true,
   onDismiss = () => {},
+  lastBackup: lastBackupProp,
+  templates,
+  onNewFromTemplate,
 }) => {
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
+  const rowsRef = useRef<HTMLUListElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const menuAnchorRef = useRef<HTMLElement | null>(null);
+  const scrimDownRef = useRef(false);
+  const dragDepthRef = useRef(0);
+
   const { mounted, scrimClassName } = useModalTransition(isOpen);
 
+  const [selectedId, setSelectedId] = useState<string | null>(
+    recentProjects[0]?.id ?? null
+  );
+  const [query, setQuery] = useState('');
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [storedBackupAt, setStoredBackupAt] = useState<string | null>(() => {
+    try {
+      return typeof localStorage !== 'undefined'
+        ? localStorage.getItem(LAST_BACKUP_STORAGE_KEY)
+        : null;
+    } catch {
+      return null;
+    }
+  });
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     project: RecentProject;
   } | null>(null);
+  const [menuActiveIndex, setMenuActiveIndex] = useState(0);
 
+  const isMac =
+    typeof navigator !== 'undefined' &&
+    /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+  const modKey = isMac ? '⌘' : 'Ctrl+';
+
+  const effectiveLastBackup =
+    lastBackupProp !== undefined ? lastBackupProp : storedBackupAt;
+
+  const showSearch = recentProjects.length > 6;
+
+  const visibleProjects = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return recentProjects;
+    return recentProjects.filter((p) =>
+      (p.title || 'Untitled Screenplay').toLowerCase().includes(trimmed)
+    );
+  }, [recentProjects, query]);
+
+  // Keep selectedId valid whenever visibleProjects changes
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
+    if (visibleProjects.length === 0) {
+      setSelectedId(null);
+      return;
+    }
+    if (!visibleProjects.some((p) => p.id === selectedId)) {
+      setSelectedId(visibleProjects[0].id);
+    }
+  }, [visibleProjects, selectedId]);
+
+  const selectedProject = useMemo(
+    () => visibleProjects.find((p) => p.id === selectedId) ?? null,
+    [visibleProjects, selectedId]
+  );
+
+  // Focus dialog on mount
+  useEffect(() => {
+    if (!mounted || !isOpen) return;
+    const timer = window.setTimeout(() => {
+      dialogRef.current?.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [mounted, isOpen]);
+
+  // Global document-level shortcuts (Cmd/Ctrl+N, Cmd/Ctrl+O, Escape)
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleDocKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        onNewDatabaseProject();
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        onOpenExternalFile();
+        return;
+      }
       if (e.key === 'Escape') {
         if (contextMenu) {
+          e.stopPropagation();
           setContextMenu(null);
+          menuAnchorRef.current?.focus({ preventScroll: true });
           return;
         }
         if (canDismiss) {
@@ -84,426 +211,831 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [canDismiss, onDismiss, contextMenu]);
+    document.addEventListener('keydown', handleDocKeyDown);
+    return () => document.removeEventListener('keydown', handleDocKeyDown);
+  }, [
+    isOpen,
+    contextMenu,
+    canDismiss,
+    onDismiss,
+    onNewDatabaseProject,
+    onOpenExternalFile,
+  ]);
 
+  // Close context menu on outside pointerdown
   useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+    if (!contextMenu) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (
+        contextMenuRef.current &&
+        !contextMenuRef.current.contains(e.target as Node)
+      ) {
         setContextMenu(null);
       }
     };
-    if (contextMenu) {
-      document.addEventListener('mousedown', handleOutside);
-    }
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('pointerdown', handleOutside, true);
+    return () => document.removeEventListener('pointerdown', handleOutside, true);
   }, [contextMenu]);
 
-  const handleContextMenu = (e: React.MouseEvent, rec: RecentProject) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const menuWidth = 220;
-    const menuHeight = 220;
-    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 10);
-    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 10);
+  // Focus first menu item when context menu opens
+  useEffect(() => {
+    if (!contextMenu) return;
+    const first = contextMenuRef.current?.querySelector<HTMLButtonElement>(
+      '[role="menuitem"]'
+    );
+    first?.focus({ preventScroll: true });
+  }, [contextMenu]);
+
+  const openContextMenuAt = (
+    clientX: number,
+    clientY: number,
+    rec: RecentProject,
+    anchor: HTMLElement | null = null
+  ) => {
+    const menuWidth = 232;
+    const menuHeight = 260;
+    const margin = 8;
+    const x = Math.max(
+      margin,
+      Math.min(clientX, window.innerWidth - menuWidth - margin)
+    );
+    const y = Math.max(
+      margin,
+      Math.min(clientY, window.innerHeight - menuHeight - margin)
+    );
+    menuAnchorRef.current = anchor;
+    setMenuActiveIndex(0);
     setContextMenu({ x, y, project: rec });
+  };
+
+  const closeContextMenu = () => {
+    setContextMenu(null);
+    menuAnchorRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleBackupClick = () => {
+    if (!onExportBackup) return;
+    onExportBackup();
+    const nowIso = new Date().toISOString();
+    setStoredBackupAt(nowIso);
+    try {
+      localStorage.setItem(LAST_BACKUP_STORAGE_KEY, nowIso);
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
+
+  const selectRowById = (id: string, focusRow = false) => {
+    setSelectedId(id);
+    if (focusRow) {
+      window.requestAnimationFrame(() => {
+        const btn = rowsRef.current?.querySelector<HTMLButtonElement>(
+          `.lc-row[data-id="${CSS.escape(id)}"]`
+        );
+        if (btn) {
+          btn.focus();
+          btn.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    }
+  };
+
+  const handleDialogKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    const mod = e.metaKey || e.ctrlKey;
+    const inSearch = e.target === searchInputRef.current;
+
+    if (e.key === '/' && !inSearch && !mod && showSearch) {
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    }
+  };
+
+  const handleRowKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    idx: number,
+    rec: RecentProject
+  ) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = visibleProjects[Math.min(idx + 1, visibleProjects.length - 1)];
+      if (next) selectRowById(next.id, true);
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = visibleProjects[Math.max(idx - 1, 0)];
+      if (prev) selectRowById(prev.id, true);
+      return;
+    }
+    if (e.key === 'Home') {
+      e.preventDefault();
+      if (visibleProjects[0]) selectRowById(visibleProjects[0].id, true);
+      return;
+    }
+    if (e.key === 'End') {
+      e.preventDefault();
+      const last = visibleProjects[visibleProjects.length - 1];
+      if (last) selectRowById(last.id, true);
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      onOpenRecent(rec);
+      return;
+    }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      openContextMenuAt(rect.left + 48, rect.bottom - 8, rec, e.currentTarget);
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (onDeleteProjectDirectly) {
+        e.preventDefault();
+        onDeleteProjectDirectly(rec);
+      }
+      return;
+    }
+    if (
+      e.key.length === 1 &&
+      !mod &&
+      !e.altKey &&
+      e.key !== '/' &&
+      showSearch
+    ) {
+      searchInputRef.current?.focus();
+    }
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = contextMenuRef.current
+      ? Array.from(
+          contextMenuRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+        )
+      : [];
+    if (items.length === 0) return;
+
+    const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    const go = (nextIdx: number) => {
+      setMenuActiveIndex(nextIdx);
+      items[nextIdx]?.focus();
+    };
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      go((currentIdx + 1) % items.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      go((currentIdx - 1 + items.length) % items.length);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      go(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      go(items.length - 1);
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeContextMenu();
+    }
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files'));
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+  };
+
+  const handleDragLeave = () => {
+    dragDepthRef.current -= 1;
+    if (dragDepthRef.current <= 0) {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+
+    const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
+    if (file?.path) {
+      onOpenRecent({
+        id: '',
+        source: 'external',
+        title: file.name,
+        filePath: file.path,
+        modifiedAt: new Date(file.lastModified || Date.now()).toISOString(),
+        lastOpenedAt: new Date().toISOString(),
+      });
+    } else {
+      onOpenExternalFile();
+    }
   };
 
   if (!mounted) return null;
 
+  const isEmpty = recentProjects.length === 0;
+  const shouldGroup = recentProjects.length > 6 && !query.trim();
+  const isStaleBackup =
+    !effectiveLastBackup || diffDays(effectiveLastBackup) > 14;
+
+  const menuActions: Array<
+    | { type: 'sep' }
+    | {
+        type: 'item';
+        id: string;
+        label: string;
+        icon: React.ReactNode;
+        kbd?: string;
+        danger?: boolean;
+        onSelect: (p: RecentProject) => void;
+      }
+  > = [
+    {
+      type: 'item',
+      id: 'open',
+      label: 'Open screenplay',
+      icon: <FileText size={16} strokeWidth={1.3} />,
+      kbd: 'Enter',
+      onSelect: (p) => onOpenRecent(p),
+    },
+    ...(onExportProjectDirectly
+      ? [
+          {
+            type: 'item' as const,
+            id: 'pdf',
+            label: 'Export as PDF…',
+            icon: <Upload size={16} strokeWidth={1.4} />,
+            onSelect: (p: RecentProject) => onExportProjectDirectly(p, 'pdf'),
+          },
+          {
+            type: 'item' as const,
+            id: 'fountain',
+            label: 'Export as Fountain…',
+            icon: <Upload size={16} strokeWidth={1.4} />,
+            onSelect: (p: RecentProject) => onExportProjectDirectly(p, 'fountain'),
+          },
+          {
+            type: 'item' as const,
+            id: 'bundle',
+            label: 'Export project bundle…',
+            icon: <Upload size={16} strokeWidth={1.4} />,
+            onSelect: (p: RecentProject) => onExportProjectDirectly(p, 'bundle'),
+          },
+        ]
+      : []),
+    ...(onSaveAsProjectDirectly
+      ? [
+          {
+            type: 'item' as const,
+            id: 'saveas',
+            label: 'Save as…',
+            icon: <FileText size={16} strokeWidth={1.3} />,
+            onSelect: (p: RecentProject) => onSaveAsProjectDirectly(p),
+          },
+        ]
+      : []),
+    ...(onDeleteProjectDirectly
+      ? [
+          { type: 'sep' as const },
+          {
+            type: 'item' as const,
+            id: 'delete',
+            label: 'Delete screenplay',
+            icon: <Trash2 size={16} strokeWidth={1.3} />,
+            kbd: 'Del',
+            danger: true,
+            onSelect: (p: RecentProject) => onDeleteProjectDirectly(p),
+          },
+        ]
+      : []),
+  ];
+
+  let lastGroup = '';
+
   return (
     <div
-      className={scrimClassName}
+      className={`${scrimClassName} wl-scrim`}
+      onMouseDown={(e) => {
+        scrimDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && canDismiss) {
+        if (e.target === e.currentTarget && scrimDownRef.current && canDismiss) {
           onDismiss();
         }
       }}
-      style={{
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
-      }}
     >
-      <div
+      <section
         ref={dialogRef}
-        className="welcome-dialog-shell ds-dialog max-h-[88vh] flex flex-col relative"
+        className={`ds-dialog lc ${isDragOver ? 'is-drop' : ''}`}
         role="dialog"
-        aria-labelledby="welcome-title"
-        style={{
-          width: '560px',
-        }}
+        aria-modal="true"
+        aria-label="Akhar Studio"
+        data-state="open"
+        data-mode={isEmpty ? 'empty' : 'list'}
+        tabIndex={-1}
+        onKeyDown={handleDialogKeyDown}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
       >
-        {/* Ambient luminous glow effect (fluid motion) */}
-        <div className="welcome-aura" aria-hidden="true" />
+        {/* ---- Zone 1: Rail ---- */}
+        <aside className="lc-rail">
+          <div className="lc-brand">
+            <div className="lc-mark">
+              <img
+                src={iconSvg}
+                alt="Akhar Studio"
+                className="pointer-events-none select-none"
+              />
+            </div>
+            <div>
+              <div className="lc-brand__name">
+                {logoMode === 'pa' ? 'ਅੱਖਰ Studio' : 'Akhar Studio'}
+              </div>
+              <div className="lc-brand__ver">
+                <span className="lc-edition">GO</span>
+                <span>Version {APP_VERSION}</span>
+              </div>
+            </div>
+          </div>
 
-        {/* Top Header Row with fast responsive tooltips */}
-        <div className="ds-dialog__header flex items-center justify-between relative z-10 welcome-anim-1">
-          <div className="flex items-center gap-2">
-            <Sparkles size={13} style={{ color: 'var(--text-accent)' }} className="opacity-80" />
-            <span
-              id="welcome-title"
-              className="text-xs uppercase tracking-wider font-mono font-medium"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Welcome to Akhar Studio
+          <div>
+            <h2 className="lc-sec" style={{ marginBottom: 'var(--space-2)' }}>
+              Start
+            </h2>
+            <nav className="lc-nav">
+              <button
+                type="button"
+                className="ds-row ds-row--lead"
+                data-act="new"
+                onClick={onNewDatabaseProject}
+              >
+                <Plus size={16} strokeWidth={1.5} />
+                <span>New screenplay</span>
+                <span className="ds-kbd">{modKey}N</span>
+              </button>
+              <button
+                type="button"
+                className="ds-row"
+                data-act="openfile"
+                onClick={onOpenExternalFile}
+              >
+                <Folder size={16} strokeWidth={1.3} />
+                <span>Open file…</span>
+                <span className="ds-kbd">{modKey}O</span>
+              </button>
+            </nav>
+          </div>
+
+          {templates && templates.length > 0 && onNewFromTemplate && (
+            <div>
+              <h2 className="lc-sec" style={{ marginBottom: 'var(--space-2)' }}>
+                Templates
+              </h2>
+              <nav className="lc-nav lc-nav--tpl">
+                {templates.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="ds-row"
+                    onClick={() => onNewFromTemplate(t.id)}
+                  >
+                    <FileText size={16} strokeWidth={1.3} />
+                    <span>{t.name}</span>
+                  </button>
+                ))}
+              </nav>
+            </div>
+          )}
+
+          <div className="lc-backup">
+            <h2 className="lc-sec" style={{ padding: 0 }}>
+              Database backup
+            </h2>
+            <p className="lc-backup__state" aria-live="polite">
+              {!effectiveLastBackup ? (
+                <>
+                  <b>No backup yet.</b> Your screenplays are stored only on this
+                  computer.
+                </>
+              ) : isStaleBackup ? (
+                <>
+                  <b>Last backup {formatAgo(effectiveLastBackup)}.</b> Worth
+                  refreshing before big edits.
+                </>
+              ) : (
+                <>
+                  Last backup <b>{formatAgo(effectiveLastBackup)}</b>.
+                </>
+              )}
+            </p>
+            <div className="lc-backup__btns">
+              {onExportBackup && (
+                <button
+                  type="button"
+                  className="ds-btn"
+                  data-act="backup"
+                  onClick={handleBackupClick}
+                >
+                  Back up now
+                </button>
+              )}
+              <button
+                type="button"
+                className="ds-btn ds-btn--quiet"
+                data-act="restore"
+                onClick={onRestoreBackup}
+              >
+                Restore…
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* ---- Zone 2: Recent List ---- */}
+        <section className="lc-list" aria-labelledby="lc-recent">
+          <div className="lc-list__head">
+            <h2 className="lc-sec" id="lc-recent" style={{ padding: 0 }}>
+              Recent
+            </h2>
+            <span className="lc-count" aria-live="polite">
+              {recentProjects.length > 0
+                ? query.trim()
+                  ? `${visibleProjects.length} of ${recentProjects.length}`
+                  : formatPlural(recentProjects.length, 'screenplay', 'screenplays')
+                : ''}
             </span>
           </div>
 
-          {/* Top-Right Corner: Instant responsive tooltips for Export DB, Restore DB, and Close */}
-          <div className="flex items-center gap-1">
-            {onExportBackup && (
-              <Tooltip content="Export Database Backup..." position="bottom" delay={30}>
+          <div className="lc-search" hidden={!showSearch}>
+            <input
+              ref={searchInputRef}
+              className="ds-input"
+              type="search"
+              placeholder="Search screenplays"
+              aria-label="Search screenplays"
+              autoComplete="off"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  e.stopPropagation();
+                  setQuery('');
+                } else if (e.key === 'ArrowDown' && visibleProjects.length > 0) {
+                  e.preventDefault();
+                  const targetId =
+                    visibleProjects.find((p) => p.id === selectedId)?.id ??
+                    visibleProjects[0].id;
+                  selectRowById(targetId, true);
+                }
+              }}
+            />
+          </div>
+
+          <ul className="lc-rows" ref={rowsRef} role="listbox" aria-labelledby="lc-recent">
+            {visibleProjects.length === 0 ? (
+              <li className="lc-none" role="presentation">
+                No screenplay matches “{query}”.
+              </li>
+            ) : (
+              visibleProjects.map((rec, idx) => {
+                const title = rec.title || 'Untitled Screenplay';
+                const pages = rec.pageCount ?? 1;
+                const dateIso = rec.lastOpenedAt || rec.modifiedAt;
+                const relDate = formatRelDate(dateIso);
+                const groupLabel = shouldGroup ? getRecencyGroup(dateIso) : '';
+                const showGroupHeader = shouldGroup && groupLabel !== lastGroup;
+                if (showGroupHeader) {
+                  lastGroup = groupLabel;
+                }
+                const isSelected = rec.id === selectedId;
+
+                return (
+                  <React.Fragment key={rec.id}>
+                    {showGroupHeader && (
+                      <li className="lc-group lc-sec" role="presentation">
+                        {groupLabel}
+                      </li>
+                    )}
+                    <li role="presentation">
+                      <button
+                        type="button"
+                        className="lc-row"
+                        role="option"
+                        data-id={rec.id}
+                        aria-selected={isSelected}
+                        tabIndex={isSelected ? 0 : -1}
+                        onClick={() => setSelectedId(rec.id)}
+                        onDoubleClick={() => onOpenRecent(rec)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSelectedId(rec.id);
+                          openContextMenuAt(
+                            e.clientX,
+                            e.clientY,
+                            rec,
+                            e.currentTarget
+                          );
+                        }}
+                        onKeyDown={(e) => handleRowKeyDown(e, idx, rec)}
+                      >
+                        <span className="lc-row__title" title={title}>
+                          {title}
+                        </span>
+                        <span className="lc-row__sub">
+                          {relDate
+                            ? `${relDate} · ${formatPlural(pages, 'page', 'pages')}`
+                            : formatPlural(pages, 'page', 'pages')}
+                        </span>
+                        <span
+                          className="ds-icon-btn lc-row__more"
+                          role="button"
+                          tabIndex={-1}
+                          aria-label={`More actions for ${title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedId(rec.id);
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            openContextMenuAt(
+                              rect.right - 232,
+                              rect.bottom + 4,
+                              rec,
+                              e.currentTarget.closest('.lc-row') as HTMLElement | null
+                            );
+                          }}
+                        >
+                          <MoreHorizontal size={16} strokeWidth={1.5} />
+                        </span>
+                      </button>
+                    </li>
+                  </React.Fragment>
+                );
+              })
+            )}
+          </ul>
+
+          <p className="lc-hint">↑ ↓ browse · Enter open · / search</p>
+        </section>
+
+        {/* ---- Zone 3: Stage ---- */}
+        <section
+          className={`lc-stage ${isEmpty ? 'lc-stage--first' : ''}`}
+          aria-live="polite"
+        >
+          {isEmpty ? (
+            <div className="lc-first lc-in">
+              <div className="lc-mark lc-mark--lg">
+                <img
+                  src={iconSvg}
+                  alt=""
+                  className="pointer-events-none select-none"
+                />
+              </div>
+              <h2>Start your first screenplay</h2>
+              <p>
+                Type in English letters and get Gurmukhi as you go. Everything
+                works offline and stays on this computer.
+              </p>
+              <div className="lc-first__btns">
                 <button
                   type="button"
-                  onClick={onExportBackup}
-                  className="ds-icon-btn transition-transform active:scale-95"
-                  aria-label="Export Database Backup"
+                  className="ds-btn ds-btn--primary ds-btn--lg"
+                  data-act="new"
+                  onClick={onNewDatabaseProject}
                 >
-                  <Download size={15} />
+                  New screenplay
                 </button>
-              </Tooltip>
-            )}
+                <button
+                  type="button"
+                  className="ds-btn ds-btn--lg"
+                  data-act="openfile"
+                  onClick={onOpenExternalFile}
+                >
+                  Open file…
+                </button>
+              </div>
+              <small>or drop a file anywhere in this window</small>
+            </div>
+          ) : !selectedProject ? (
+            <p className="lc-pick">Select a screenplay to preview it.</p>
+          ) : (
+            <React.Fragment key={selectedProject.id}>
+              <div className="lc-hero lc-in" data-pid={selectedProject.id}>
+                <div className="lc-sheet">
+                  <div className="lc-paper" aria-hidden="true">
+                    <div className="lc-pg lc-pg--title">
+                      <p className="lc-t">
+                        {selectedProject.title || 'Untitled Screenplay'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
 
-            <Tooltip content="Restore Database Backup..." position="bottom" delay={30}>
+                <div className="lc-info">
+                  <h3
+                    className="lc-title"
+                    title={selectedProject.title || 'Untitled Screenplay'}
+                  >
+                    {selectedProject.title || 'Untitled Screenplay'}
+                  </h3>
+                  <p className="lc-meta">
+                    {selectedProject.source === 'external' ? 'File' : 'Database'}
+                    {(() => {
+                      const d = formatRelDate(
+                        selectedProject.lastOpenedAt || selectedProject.modifiedAt
+                      );
+                      return d ? ` · Edited ${d.toLowerCase()}` : '';
+                    })()}
+                  </p>
+                  <dl className="lc-stats">
+                    <div className="lc-stat">
+                      <dd>{(selectedProject.pageCount ?? 1).toLocaleString('en-US')}</dd>
+                      <dt>
+                        {(selectedProject.pageCount ?? 1) === 1 ? 'page' : 'pages'}
+                      </dt>
+                    </div>
+                    <div className="lc-stat">
+                      <dd>{(selectedProject.wordCount ?? 0).toLocaleString('en-US')}</dd>
+                      <dt>
+                        {(selectedProject.wordCount ?? 0) === 1 ? 'word' : 'words'}
+                      </dt>
+                    </div>
+                    {selectedProject.sceneCount != null && (
+                      <div className="lc-stat">
+                        <dd>{selectedProject.sceneCount.toLocaleString('en-US')}</dd>
+                        <dt>
+                          {selectedProject.sceneCount === 1 ? 'scene' : 'scenes'}
+                        </dt>
+                      </div>
+                    )}
+                  </dl>
+                  <div className="lc-open">
+                    <button
+                      type="button"
+                      className="ds-btn ds-btn--primary ds-btn--lg"
+                      data-act="open"
+                      onClick={() => onOpenRecent(selectedProject)}
+                    >
+                      Open
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {(onExportProjectDirectly ||
+                onSaveAsProjectDirectly ||
+                onDeleteProjectDirectly) && (
+                <div className="lc-acts lc-in">
+                  <h2 className="lc-sec" style={{ padding: 0 }}>
+                    Export and manage
+                  </h2>
+                  <div className="lc-acts__grid">
+                    {onExportProjectDirectly && (
+                      <>
+                        <button
+                          type="button"
+                          className="ds-btn"
+                          onClick={() =>
+                            onExportProjectDirectly(selectedProject, 'pdf')
+                          }
+                        >
+                          Export PDF…
+                        </button>
+                        <button
+                          type="button"
+                          className="ds-btn"
+                          onClick={() =>
+                            onExportProjectDirectly(selectedProject, 'fountain')
+                          }
+                        >
+                          Export Fountain…
+                        </button>
+                        <button
+                          type="button"
+                          className="ds-btn"
+                          onClick={() =>
+                            onExportProjectDirectly(selectedProject, 'bundle')
+                          }
+                        >
+                          Export bundle…
+                        </button>
+                      </>
+                    )}
+                    {onSaveAsProjectDirectly && (
+                      <button
+                        type="button"
+                        className="ds-btn"
+                        onClick={() => onSaveAsProjectDirectly(selectedProject)}
+                      >
+                        Save as…
+                      </button>
+                    )}
+                  </div>
+                  {onDeleteProjectDirectly && (
+                    <button
+                      type="button"
+                      className="ds-btn ds-btn--quiet ds-btn--danger lc-del"
+                      onClick={() => onDeleteProjectDirectly(selectedProject)}
+                    >
+                      Delete screenplay
+                    </button>
+                  )}
+                </div>
+              )}
+            </React.Fragment>
+          )}
+        </section>
+
+        {/* Close button */}
+        {canDismiss && (
+          <div className="lc-close">
+            <Tooltip content="Close (Esc)" position="bottom">
               <button
                 type="button"
-                onClick={onRestoreBackup}
-                className="ds-icon-btn transition-transform active:scale-95"
-                aria-label="Restore Database Backup"
+                className="ds-icon-btn"
+                data-act="dismiss"
+                aria-label="Close"
+                onClick={onDismiss}
               >
-                <ArchiveRestore size={15} />
+                <X size={16} strokeWidth={1.5} />
               </button>
             </Tooltip>
-
-            {canDismiss && (
-              <Tooltip content="Close (Escape)" position="bottom" delay={30}>
-                <button
-                  type="button"
-                  onClick={onDismiss}
-                  className="ds-icon-btn transition-transform active:scale-95"
-                  aria-label="Close"
-                >
-                  <X size={15} />
-                </button>
-              </Tooltip>
-            )}
           </div>
-        </div>
+        )}
 
-        {/* Dialog Body with layered staggered animations */}
-        <div className="ds-dialog__body overflow-y-auto relative z-10 space-y-5 py-4">
-          {/* Prominent Hero Branding Section */}
-          <div className="flex flex-col items-center text-center pt-2 pb-2 welcome-anim-2">
-            <div className="p-2 rounded-2xl transition-transform hover:scale-[1.02] duration-300">
-              <AkharStudioLogo mode={logoMode} size="xl" className="justify-center" />
-            </div>
+        {/* Quiet bottom-right credit */}
+        <p className="lc-credit">Created by {APP_AUTHOR}</p>
 
-            <p
-              className="ds-help mt-3 text-center max-w-md text-sm leading-relaxed"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Desktop-first Punjabi screenplay editor with instant local persistence and offline transliteration.
-            </p>
+        {/* Drop overlay */}
+        <div className="lc-drop">Drop to open</div>
+      </section>
 
-            <div
-              className="mt-2.5 inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[11px] font-mono border"
-              style={{
-                background: 'var(--surface-sunken)',
-                borderColor: 'var(--line-separator)',
-                color: 'var(--text-disabled)',
-              }}
-            >
-              <span>Version {APP_VERSION}</span>
-              <span>·</span>
-              <span>Created By {APP_AUTHOR}</span>
-            </div>
-          </div>
-
-          {/* Recent Screenplays Section */}
-          <section className="ds-section welcome-anim-3">
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="ds-section__title text-xs uppercase tracking-wider font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                Recent Screenplays
-              </h3>
-              <span
-                className="font-mono text-xs px-2 py-0.5 rounded"
-                style={{
-                  background: 'var(--surface-sunken)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                {recentProjects.length} {recentProjects.length === 1 ? 'project' : 'projects'}
-              </span>
-            </div>
-
-            {recentProjects.length === 0 ? (
-              <div
-                className="ds-empty rounded-lg p-6 border border-dashed flex flex-col items-center justify-center text-center"
-                style={{
-                  borderColor: 'var(--line-separator)',
-                  background: 'var(--surface-sunken)',
-                }}
-              >
-                <FileText size={26} className="opacity-40 mb-2" style={{ color: 'var(--text-secondary)' }} />
-                <div className="ds-empty__title font-medium text-sm" style={{ color: 'var(--text-primary)' }}>
-                  No screenplays yet
-                </div>
-                <div className="ds-help text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                  Click &ldquo;New Screenplay&rdquo; below to start writing.
-                </div>
-              </div>
-            ) : (
-              <div
-                className="ds-list rounded-lg overflow-hidden border"
-                style={{
-                  maxHeight: '230px',
-                  overflowY: 'auto',
-                  borderColor: 'var(--line-separator)',
-                  background: 'var(--surface-sunken)',
-                }}
-              >
-                {recentProjects.map((rec) => {
-                  const isDb = rec.source === 'database' || !rec.filePath;
-                  return (
-                    <button
-                      key={rec.id + (rec.filePath || '')}
-                      type="button"
-                      onClick={() => onOpenRecent(rec)}
-                      onContextMenu={(e) => handleContextMenu(e, rec)}
-                      title="Click to open, right-click for options (Export, Save As, Delete)"
-                      className="ds-row ds-row--two-line w-full text-left transition-colors group px-3 py-2 border-b last:border-b-0"
-                      style={{
-                        borderColor: 'var(--line-separator)',
-                      }}
-                    >
-                      {isDb ? (
-                        <Database
-                          className="ds-row__icon shrink-0 group-hover:scale-110 transition-transform"
-                          size={16}
-                          style={{ color: 'var(--text-accent)' }}
-                        />
-                      ) : (
-                        <FileText
-                          className="ds-row__icon shrink-0 group-hover:scale-110 transition-transform"
-                          size={16}
-                          style={{ color: 'var(--text-secondary)' }}
-                        />
-                      )}
-
-                      <span className="ds-row__label flex-1 min-w-0">
-                        <span className="flex items-center gap-2">
-                          <span
-                            className="truncate font-medium text-sm group-hover:text-[var(--text-accent)] transition-colors"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            {rec.title || 'Untitled Screenplay'}
-                          </span>
-
-                          {/* Visual Distinction Tag */}
-                          {isDb ? (
-                            <span
-                              className="px-1.5 py-0.5 text-[10px] font-semibold rounded shrink-0"
-                              style={{
-                                background: 'var(--surface-selected)',
-                                color: 'var(--text-accent)',
-                              }}
-                            >
-                              Database
-                            </span>
-                          ) : (
-                            <span
-                              className="px-1.5 py-0.5 text-[10px] font-medium rounded shrink-0"
-                              style={{
-                                background: 'var(--surface-control)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              External File
-                            </span>
-                          )}
-                        </span>
-
-                        <span className="ds-row__sub font-mono truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
-                          {isDb
-                            ? `${rec.pageCount || 1} pages${rec.wordCount !== undefined ? ` · ${rec.wordCount} words` : ''}`
-                            : rec.filePath}
-                        </span>
-                      </span>
-
-                      <span className="ds-row__meta font-mono shrink-0 text-xs text-right mr-1" style={{ color: 'var(--text-disabled)' }}>
-                        {rec.modifiedAt
-                          ? new Date(rec.modifiedAt).toLocaleDateString()
-                          : ''}
-                      </span>
-                      <ChevronRight
-                        className="ds-row__chevron shrink-0 group-hover:translate-x-0.5 transition-transform"
-                        size={15}
-                        style={{ color: 'var(--text-disabled)' }}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
-
-        {/* Footer: Exactly ONE instance of the primary action (New Screenplay) */}
-        <div className="ds-dialog__footer flex items-center justify-between relative z-10 welcome-anim-4">
-          <button
-            type="button"
-            onClick={onOpenExternalFile}
-            className="ds-btn ds-btn--lg flex items-center gap-2 transition-transform active:scale-98"
-            aria-label="Open File"
-          >
-            <FolderOpen size={16} />
-            <span>Open File...</span>
-          </button>
-
-          <div className="flex items-center gap-2">
-            {canDismiss && (
-              <button
-                type="button"
-                onClick={onDismiss}
-                className="ds-btn ds-btn--lg"
-              >
-                Dismiss
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onNewDatabaseProject}
-              className="ds-btn ds-btn--lg ds-btn--primary flex items-center gap-2 shadow-md transition-transform active:scale-98"
-              autoFocus
-              aria-label="New Screenplay"
-            >
-              <FilePlus size={16} />
-              <span>New Screenplay</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Right-Click Context Menu for Projects */}
+      {/* Context Menu */}
       {contextMenu && (
         <div
           ref={contextMenuRef}
-          className="ds-menu fixed z-[9999] shadow-2xl animate-in fade-in-0 zoom-in-95 duration-100"
-          style={{
-            left: `${contextMenu.x}px`,
-            top: `${contextMenu.y}px`,
-            minWidth: '220px',
-            background: 'var(--surface-overlay)',
-            borderColor: 'var(--line-separator)',
-          }}
-          onClick={(e) => e.stopPropagation()}
+          className="ds-menu lc-menu"
+          role="menu"
+          data-state="open"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onKeyDown={handleMenuKeyDown}
         >
-          {/* Project Title Header */}
-          <div
-            className="px-3 py-1.5 text-[11px] font-mono truncate border-b select-none"
-            style={{
-              color: 'var(--text-secondary)',
-              borderColor: 'var(--line-separator)',
-            }}
-          >
+          <div className="lc-menu__head">
             {contextMenu.project.title || 'Untitled Screenplay'}
           </div>
-
-          {/* Open */}
-          <button
-            type="button"
-            className="ds-row w-full text-left"
-            onClick={() => {
-              const rec = contextMenu.project;
-              setContextMenu(null);
-              onOpenRecent(rec);
-            }}
-          >
-            <FolderOpen className="ds-row__icon" size={14} />
-            <span className="ds-row__label text-xs">Open Screenplay</span>
-          </button>
-
-          <div className="ds-menu__sep" />
-
-          {/* Export Options */}
-          {onExportProjectDirectly && (
-            <>
-              <button
-                type="button"
-                className="ds-row w-full text-left"
-                onClick={() => {
-                  const rec = contextMenu.project;
-                  setContextMenu(null);
-                  onExportProjectDirectly(rec, 'pdf');
-                }}
-              >
-                <FileText className="ds-row__icon" size={14} />
-                <span className="ds-row__label text-xs">Export as PDF...</span>
-              </button>
-
-              <button
-                type="button"
-                className="ds-row w-full text-left"
-                onClick={() => {
-                  const rec = contextMenu.project;
-                  setContextMenu(null);
-                  onExportProjectDirectly(rec, 'fountain');
-                }}
-              >
-                <FileDown className="ds-row__icon" size={14} />
-                <span className="ds-row__label text-xs">Export as Fountain (.fountain)...</span>
-              </button>
-
-              <button
-                type="button"
-                className="ds-row w-full text-left"
-                onClick={() => {
-                  const rec = contextMenu.project;
-                  setContextMenu(null);
-                  onExportProjectDirectly(rec, 'bundle');
-                }}
-              >
-                <Download className="ds-row__icon" size={14} />
-                <span className="ds-row__label text-xs">Export Project Bundle...</span>
-              </button>
-            </>
-          )}
-
-          {/* Save As */}
-          {onSaveAsProjectDirectly && (
-            <button
-              type="button"
-              className="ds-row w-full text-left"
-              onClick={() => {
-                const rec = contextMenu.project;
-                setContextMenu(null);
-                onSaveAsProjectDirectly(rec);
-              }}
-            >
-              <Download className="ds-row__icon" size={14} />
-              <span className="ds-row__label text-xs">Save As...</span>
-            </button>
-          )}
-
-          <div className="ds-menu__sep" />
-
-          {/* Delete Project */}
-          {onDeleteProjectDirectly && (
-            <button
-              type="button"
-              className="ds-row w-full text-left group"
-              style={{ color: 'var(--text-danger)' }}
-              onClick={() => {
-                const rec = contextMenu.project;
-                setContextMenu(null);
-                onDeleteProjectDirectly(rec);
-              }}
-            >
-              <Trash2 className="ds-row__icon" size={14} style={{ color: 'var(--text-danger)' }} />
-              <span className="ds-row__label text-xs font-medium">Delete Screenplay</span>
-            </button>
-          )}
+          {(() => {
+            let actionIdx = -1;
+            return menuActions.map((item, idx) => {
+              if (item.type === 'sep') {
+                return (
+                  <div
+                    key={`sep-${idx}`}
+                    className="ds-menu__sep"
+                    role="separator"
+                  />
+                );
+              }
+              actionIdx += 1;
+              const myIdx = actionIdx;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className={`ds-row${item.danger ? ' ds-row--danger' : ''}${
+                    menuActiveIndex === myIdx ? ' is-active' : ''
+                  }`}
+                  onMouseMove={() => setMenuActiveIndex(myIdx)}
+                  onClick={() => {
+                    const p = contextMenu.project;
+                    closeContextMenu();
+                    item.onSelect(p);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                  {item.kbd && <span className="ds-kbd">{item.kbd}</span>}
+                </button>
+              );
+            });
+          })()}
         </div>
       )}
     </div>

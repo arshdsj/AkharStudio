@@ -78,9 +78,11 @@ describe('Left Formatting Toolbar & Standalone Undo/Redo Layout (Relocation Spec
       const buttons = toolbar.querySelectorAll('button');
       expect(buttons).toHaveLength(13);
 
-      // 2 dividers between the 3 groups
+      // 3 spaced groups (.ds-rail__group) without horizontal separator lines
+      const groups = toolbar.querySelectorAll('.ds-rail__group');
+      expect(groups).toHaveLength(3);
       const separators = toolbar.querySelectorAll('[role="separator"]');
-      expect(separators).toHaveLength(2);
+      expect(separators).toHaveLength(0);
 
       // Action figure/button must NOT exist in this toolbar
       expect(screen.queryByTitle(/Current Screenplay Element/i)).not.toBeInTheDocument();

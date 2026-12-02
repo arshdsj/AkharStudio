@@ -4,6 +4,12 @@
 @import './styles/themes.css';
 @import './styles/motion.css';
 @import './styles/toolrail.css';
+@import './styles/auth.css';
+@import './styles/panel.css';
+@import './styles/export.css';
+@import './styles/export-refine.css';
+@import './styles/dropdown.css';
+@import './styles/welcome.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

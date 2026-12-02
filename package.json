@@ -1,6 +1,6 @@
 {
   "name": "akhar-studio",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "type": "module",
   "private": true,
   "description": "Desktop-first, local-first Punjabi screenplay editor",
@@ -19,6 +19,7 @@
     "start": "electron dist-electron/main.cjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "verify:dict": "esbuild scripts/verify-electron-e2e.ts --bundle --platform=node --target=node20 --external:electron --external:better-sqlite3 --outfile=dist-electron/verify-electron-e2e.cjs && electron dist-electron/verify-electron-e2e.cjs && rm dist-electron/verify-electron-e2e.cjs",
     "clean:builds": "node scripts/clean-outdated-builds.js",
     "predist:mac": "node scripts/clean-outdated-builds.js",
     "predist:win": "node scripts/clean-outdated-builds.js",
@@ -87,9 +88,11 @@
   },
   "dependencies": {
     "@cantoo/pdf-lib": "^2.11.1",
+    "appwrite": "^29.4.0",
     "better-sqlite3": "^11.8.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.454.0",
+    "node-appwrite": "^32.1.0",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.1",
     "prosemirror-keymap": "^1.2.3",

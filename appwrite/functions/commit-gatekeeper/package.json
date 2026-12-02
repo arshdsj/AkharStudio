@@ -1,0 +1,10 @@
+{
+  "name": "commit-gatekeeper",
+  "version": "1.0.0",
+  "description": "Authoritative server-side commit fencing and publication gatekeeper for Akhar Studio",
+  "main": "src/main.js",
+  "type": "module",
+  "dependencies": {
+    "node-appwrite": "^32.1.0"
+  }
+}

@@ -1,0 +1,414 @@
+@import "tailwindcss";
+@import 'prosemirror-view/style/prosemirror.css';
+@import './styles/tokens.css';
+@import './styles/components.css';
+@import './styles/themes.css';
+@import './styles/motion.css';
+@import './styles/toolrail.css';
+
+@theme {
+  --color-shell-bg: #0d0d0e;
+  --color-shell-surface: #161618;
+  --color-shell-card: #1e1e21;
+  --color-shell-border: #2c2c30;
+  --color-shell-divider: #242427;
+  --color-shell-text: #f4f4f6;
+  --color-shell-muted: #8e8e93;
+  --color-shell-accent: #52525b;
+  --color-shell-success: #a1a1aa;
+  --color-shell-warning: #a1a1aa;
+  --color-shell-error: #a1a1aa;
+
+  --font-gurmukhi: "Noto Sans Gurmukhi", sans-serif;
+  --font-courier: "Courier Prime", Courier, monospace;
+}
+
+:root {
+  --screenplay-line-pitch: 20px;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  /* Quiet, modern scrollbars using design system tokens */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--surface-control) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--surface-control);
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--surface-hover);
+  }
+}
+
+/* Screenplay Paper & ProseMirror User Select & Dimensions */
+.screenplay-paper,
+.script-content,
+.prosemirror-container,
+.ProseMirror {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+.prosemirror-container {
+  width: 100%;
+  min-height: 8in;
+  cursor: text;
+}
+
+.ProseMirror {
+  min-height: 8in;
+  cursor: text;
+  outline: none;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 16px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+  font-feature-settings: "kern" 1, "liga" 1;
+  -webkit-font-smoothing: antialiased;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  overflow: visible;
+}
+
+/* Window Dragging for macOS Custom Titlebar */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Screenplay Block Base Styling */
+.screenplay-block {
+  min-height: var(--screenplay-line-pitch, 20px);
+  position: relative;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 16px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+  font-feature-settings: "kern" 1, "liga" 1;
+  -webkit-font-smoothing: antialiased;
+  overflow: visible;
+}
+
+/* Ensure empty blocks retain line height and caret visibility */
+.screenplay-block:empty::before {
+  content: '';
+  display: inline-block;
+}
+
+/* Transliteration uncommitted inline composition buffer */
+.transliteration-inline-buffer {
+  text-decoration: underline dashed var(--accent-text);
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-sm);
+  padding: 0 3px;
+  font-weight: var(--weight-medium);
+}
+
+/* Screenplay Paper Dimensions - Pro Studio Sheet (Adapts to Dark, Darker, Light) */
+.screenplay-paper {
+  background-color: var(--page-surface);
+  color: var(--page-text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 20px 56px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  border-radius: var(--radius-sm);
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 16px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+  font-feature-settings: "kern" 1, "liga" 1;
+  -webkit-font-smoothing: antialiased;
+  position: relative;
+  transition: width 0.2s ease;
+  caret-color: var(--accent-fill);
+  height: auto;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.screenplay-paper ::selection {
+  background-color: var(--surface-selected);
+  color: var(--page-text);
+}
+
+.screenplay-paper.paper-letter {
+  width: 8.5in;
+  min-height: 11in;
+  padding: 1.0in 1.0in 0 1.5in; /* Standard screenplay margins: 96px top, 96px right, 0 bottom, 144px left */
+}
+
+.screenplay-paper.paper-a4 {
+  width: 210mm;
+  min-height: 297mm;
+  padding: 25.4mm 25.4mm 0 38.1mm;
+}
+
+/* Screenplay Page Break Divider & Multi-Page Sheet Representation (PAGE-01, PAGE-02, PAGE-03, ARCH-04) */
+.screenplay-page-break {
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.screenplay-page-break.paper-letter {
+  margin-left: -1.5in;
+  margin-right: -1.0in;
+  width: 8.5in;
+}
+
+.screenplay-page-break.paper-a4 {
+  margin-left: -38.1mm;
+  margin-right: -25.4mm;
+  width: 210mm;
+}
+
+.screenplay-page-break__spacer-bottom {
+  width: 100%;
+  pointer-events: none;
+}
+
+.screenplay-page-break__gap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 36px;
+  background: transparent;
+  margin: 0;
+  padding: 0 24px;
+}
+
+.screenplay-page-break__line {
+  flex: 1;
+  height: 1px;
+  background: var(--line-separator, rgba(255, 255, 255, 0.12));
+}
+
+.screenplay-page-break__badge {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  background: var(--surface-control);
+  padding: 2px 10px;
+  border-radius: var(--radius-sm);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--line-edge, rgba(255, 255, 255, 0.08));
+}
+
+.screenplay-page-break__badge--degraded {
+  background: #f59e0b;
+  color: #1e1e1e;
+  font-weight: 700;
+  border-color: #d97706;
+}
+
+.screenplay-page-break__spacer-top {
+  position: relative;
+  width: 100%;
+  height: 96px; /* 1.0in top margin of new page */
+  pointer-events: none;
+}
+
+.screenplay-page-break__header {
+  position: absolute;
+  top: 48px; /* 0.5in = 48px from top edge of page */
+  right: 1.0in; /* 1.0in from right edge of page */
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 16px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  color: var(--text-secondary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.screenplay-page-break.paper-a4 .screenplay-page-break__header {
+  right: 25.4mm;
+}
+
+.screenplay-page-break__number {
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 16px;
+  color: var(--text-secondary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Mid-Block Page Breaks & Presentation Continuation Labels (M2B) */
+.screenplay-mid-block-break {
+  display: block;
+  margin-top: 14pt;
+  margin-bottom: 14pt;
+}
+
+.block-dialogue .screenplay-mid-block-break.paper-letter {
+  margin-left: -2.5in;
+  width: 8.5in;
+}
+
+.block-dialogue .screenplay-mid-block-break.paper-a4 {
+  margin-left: calc(-38.1mm - 25.4mm);
+  width: 210mm;
+}
+
+.block-action .screenplay-mid-block-break.paper-letter {
+  margin-left: -1.5in;
+  width: 8.5in;
+}
+
+.block-action .screenplay-mid-block-break.paper-a4 {
+  margin-left: -38.1mm;
+  width: 210mm;
+}
+
+.screenplay-more-continuation {
+  text-align: center;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 12pt;
+  line-height: 18pt;
+  color: var(--text-primary);
+  margin-bottom: 8pt;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.screenplay-contd-continuation {
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-size: 12pt;
+  line-height: 18pt;
+  font-weight: bold;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  text-align: center;
+  margin-left: 0;
+  margin-top: 8pt;
+  margin-bottom: 4pt;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.paper-a4 .screenplay-contd-continuation {
+  margin-left: 0;
+}
+
+/* Screenplay Element Indentations & Target Geometry (Generated from screenplayGeometry.ts) */
+.ProseMirror > .screenplay-block:first-child,
+.ProseMirror > .screenplay-page-break + .screenplay-block,
+.screenplay-page-break + .screenplay-block {
+  margin-top: 0;
+}
+
+.ProseMirror > .screenplay-block:has(+ .screenplay-page-break),
+.screenplay-block:has(+ .screenplay-page-break) {
+  margin-bottom: 0;
+}
+
+.ProseMirror .block-scene-heading {
+  font-weight: bold;
+  text-transform: uppercase;
+  margin-top: calc(2 * var(--screenplay-line-pitch, 20px));
+  margin-bottom: var(--screenplay-line-pitch, 20px);
+  letter-spacing: 0.5px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  max-width: 6.0in;
+  overflow: visible;
+}
+
+.ProseMirror .block-action {
+  margin-top: 0;
+  margin-bottom: var(--screenplay-line-pitch, 20px);
+  max-width: 6.0in;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  overflow: visible;
+}
+
+.ProseMirror .block-character {
+  font-weight: bold;
+  text-transform: uppercase;
+  text-align: center;
+  margin-top: var(--screenplay-line-pitch, 20px);
+  margin-bottom: 0;
+  margin-left: 0;
+  letter-spacing: 0.5px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  overflow: visible;
+}
+
+.ProseMirror .block-parenthetical {
+  margin-top: 0;
+  margin-bottom: 0;
+  margin-left: 1.6in;
+  max-width: 2.2in;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  overflow: visible;
+}
+
+.ProseMirror .block-dialogue {
+  margin-top: 0;
+  margin-bottom: var(--screenplay-line-pitch, 20px);
+  margin-left: 1.0in;
+  max-width: 3.5in;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  overflow: visible;
+}
+
+.ProseMirror .block-transition {
+  font-weight: bold;
+  text-transform: uppercase;
+  margin-top: var(--screenplay-line-pitch, 20px);
+  margin-bottom: var(--screenplay-line-pitch, 20px);
+  margin-left: 0;
+  text-align: right;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  overflow: visible;
+}
+
+.ProseMirror .block-shot {
+  font-weight: bold;
+  text-transform: uppercase;
+  margin-top: var(--screenplay-line-pitch, 20px);
+  margin-bottom: var(--screenplay-line-pitch, 20px);
+  letter-spacing: 0.5px;
+  line-height: var(--screenplay-line-pitch, 20px);
+  font-size: 16px;
+  overflow: visible;
+}
+
+/* Disable selection outline for authentic document look */
+[contenteditable]:focus {
+  outline: none;
+}

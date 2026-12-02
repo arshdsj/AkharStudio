@@ -31,10 +31,6 @@ import { StatusChip } from '../src/renderer/components/StatusChip';
 import { AboutModal } from '../src/renderer/components/AboutModal';
 import { HelpShortcutsModal } from '../src/renderer/components/HelpShortcutsModal';
 import { ExportModal } from '../src/renderer/components/ExportModal';
-import {
-  HighlightCharactersModal,
-  HIGHLIGHT_COLORS,
-} from '../src/renderer/components/HighlightCharactersModal';
 
 describe('AkharStudio Enhancements Test Suite', () => {
   afterEach(() => {
@@ -193,7 +189,7 @@ describe('AkharStudio Enhancements Test Suite', () => {
   // =========================================================================
   describe('2. About Section & Version Numbering', () => {
     it('centralizes version as current APP_VERSION and author as Arsh DSJ', () => {
-      expect(APP_VERSION).toBe('1.8');
+      expect(APP_VERSION).toBe('1.9');
       expect(APP_AUTHOR).toBe('Arsh DSJ');
     });
 
@@ -237,15 +233,19 @@ describe('AkharStudio Enhancements Test Suite', () => {
         />
       );
 
-      const select = screen.getByLabelText(/Export Area/i) as HTMLSelectElement;
-      expect(select.value).toBe('entire_script');
-      expect(select.options[0].text).toBe('Entire Script');
-      expect(select.options[1].text).toBe('Selected Pages');
-      expect(select.options[2].text).toBe('Highlighted Text');
-      expect(select.options[3].text).toBe('Character Sheet');
+      const combo = screen.getByRole('combobox', { name: /Export area/i });
+      expect(combo).toHaveTextContent(/Entire script/i);
+      fireEvent.click(combo);
+      const options = screen.getAllByRole('option');
+      expect(options[0]).toHaveTextContent(/Entire script/i);
+      expect(options[1]).toHaveTextContent(/Selected pages/i);
+      expect(options[2]).toHaveTextContent(/Selected scenes/i);
+      expect(options[3]).toHaveTextContent(/Highlighted text/i);
+      expect(options[4]).toHaveTextContent(/Character sheet/i);
     });
 
     it('validates Selected Pages and rejects invalid ranges', () => {
+      const onExportPdf = vi.fn();
       render(
         <ExportModal
           isOpen={true}
@@ -253,39 +253,48 @@ describe('AkharStudio Enhancements Test Suite', () => {
           project={project}
           currentPaperSize="letter"
           totalPages={10}
-          onExportPdf={vi.fn()}
+          onExportPdf={onExportPdf}
           onExportText={vi.fn()}
           onExportFountain={vi.fn()}
           onExportNativeProject={vi.fn()}
         />
       );
 
-      const select = screen.getByLabelText(/Export Area/i) as HTMLSelectElement;
-      fireEvent.change(select, { target: { value: 'selected_pages' } });
+      fireEvent.click(screen.getByRole('combobox', { name: /Export area/i }));
+      fireEvent.click(screen.getByRole('option', { name: /Selected pages/i }));
 
-      const fromInput = screen.getByLabelText(/From Page/i) as HTMLInputElement;
-      const toInput = screen.getByLabelText(/To Page/i) as HTMLInputElement;
+      const startInput = screen.getByLabelText('Start page') as HTMLInputElement;
+      const endInput = screen.getByLabelText('End page') as HTMLInputElement;
       const exportBtn = screen.getByRole('button', { name: /Export PDF/i });
 
-      // Valid range 2 to 5
-      fireEvent.change(fromInput, { target: { value: '2' } });
-      fireEvent.change(toInput, { target: { value: '5' } });
-      expect(exportBtn).not.toBeDisabled();
+      // Invalid range: 7 > 5
+      fireEvent.change(startInput, { target: { value: '7' } });
+      fireEvent.change(endInput, { target: { value: '5' } });
+      fireEvent.click(exportBtn);
+      expect(screen.getByText(/Start page can’t be after end page\./i)).toBeInTheDocument();
+      expect(onExportPdf).not.toHaveBeenCalled();
 
-      // Invalid range: from > to (7 > 5)
-      fireEvent.change(fromInput, { target: { value: '7' } });
-      fireEvent.change(toInput, { target: { value: '5' } });
-      expect(screen.getByText(/cannot be greater than ending page/i)).toBeInTheDocument();
-      expect(exportBtn).toBeDisabled();
+      // Invalid range: 1-15 (> totalPages 10)
+      fireEvent.change(startInput, { target: { value: '1' } });
+      fireEvent.change(endInput, { target: { value: '15' } });
+      fireEvent.click(exportBtn);
+      expect(screen.getByText(/This script has 10 pages\./i)).toBeInTheDocument();
+      expect(onExportPdf).not.toHaveBeenCalled();
 
-      // Invalid range: to > totalPages (12 > 10)
-      fireEvent.change(fromInput, { target: { value: '1' } });
-      fireEvent.change(toInput, { target: { value: '15' } });
-      expect(screen.getByText(/cannot exceed total script pages/i)).toBeInTheDocument();
-      expect(exportBtn).toBeDisabled();
+      // Valid range 2-5
+      fireEvent.change(startInput, { target: { value: '2' } });
+      fireEvent.change(endInput, { target: { value: '5' } });
+      fireEvent.click(exportBtn);
+      expect(onExportPdf).toHaveBeenCalledWith(
+        expect.objectContaining({
+          exportArea: 'selected_pages',
+          pageRange: { from: 2, to: 5 },
+        })
+      );
     });
 
-    it('displays prominent RED warning when Highlighted Text is selected without editor selection', () => {
+    it('displays error when Highlighted Text is selected without editor selection', () => {
+      const onExportPdf = vi.fn();
       render(
         <ExportModal
           isOpen={true}
@@ -294,23 +303,22 @@ describe('AkharStudio Enhancements Test Suite', () => {
           currentPaperSize="letter"
           totalPages={10}
           highlightedBlocks={null} // No selection
-          onExportPdf={vi.fn()}
+          onExportPdf={onExportPdf}
           onExportText={vi.fn()}
           onExportFountain={vi.fn()}
           onExportNativeProject={vi.fn()}
         />
       );
 
-      const select = screen.getByLabelText(/Export Area/i) as HTMLSelectElement;
-      fireEvent.change(select, { target: { value: 'highlighted_text' } });
-
-      const warning = screen.getByText(
-        'No text selected! Please go back to the editor and select the text you want to export.'
-      );
-      expect(warning).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('combobox', { name: /Export area/i }));
+      fireEvent.click(screen.getByRole('option', { name: /Highlighted text/i }));
 
       const exportBtn = screen.getByRole('button', { name: /Export PDF/i });
-      expect(exportBtn).toBeDisabled();
+      expect(exportBtn).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(exportBtn);
+      expect(screen.getByText(/Nothing is highlighted yet/i)).toBeInTheDocument();
+      expect(screen.getByText(/Highlight text in your script first\./i)).toBeInTheDocument();
+      expect(onExportPdf).not.toHaveBeenCalled();
     });
 
     it('enables export when valid Highlighted Text exists', () => {
@@ -330,11 +338,10 @@ describe('AkharStudio Enhancements Test Suite', () => {
         />
       );
 
-      const select = screen.getByLabelText(/Export Area/i) as HTMLSelectElement;
-      fireEvent.change(select, { target: { value: 'highlighted_text' } });
+      fireEvent.click(screen.getByRole('combobox', { name: /Export area/i }));
+      fireEvent.click(screen.getByRole('option', { name: /Highlighted text/i }));
 
       const exportBtn = screen.getByRole('button', { name: /Export PDF/i });
-      expect(exportBtn).not.toBeDisabled();
       fireEvent.click(exportBtn);
 
       expect(onExportPdf).toHaveBeenCalledWith(
@@ -432,121 +439,6 @@ describe('AkharStudio Enhancements Test Suite', () => {
       // Page count remains visible and intact
       expect(screen.getByText('5')).toBeInTheDocument();
       expect(screen.getByText((c) => c.includes('Page') && c.includes('12'))).toBeInTheDocument();
-    });
-  });
-
-  // =========================================================================
-  // 5. HIGHLIGHT CHARACTERS FEATURE
-  // =========================================================================
-  describe('5. Highlight Characters Feature', () => {
-    it('renders detected characters from current screenplay with checkboxes', () => {
-      const onSettingsChange = vi.fn();
-      render(
-        <HighlightCharactersModal
-          isOpen={true}
-          onClose={vi.fn()}
-          detectedCharacters={['GEJA', 'PRANJAL', 'BOY', 'RANO']}
-          settings={{
-            enabled: true,
-            color: 'rgba(167, 139, 250, 0.35)',
-            selectedCharacters: ['GEJA'],
-          }}
-          onSettingsChange={onSettingsChange}
-        />
-      );
-
-      expect(screen.getByText('Highlight characters')).toBeInTheDocument();
-      expect(screen.getByText('GEJA')).toBeInTheDocument();
-      expect(screen.getByText('PRANJAL')).toBeInTheDocument();
-      expect(screen.getByText('BOY')).toBeInTheDocument();
-      expect(screen.getByText('RANO')).toBeInTheDocument();
-
-      // Selecting PRANJAL activates highlighting for PRANJAL
-      fireEvent.click(screen.getByText('PRANJAL'));
-      expect(onSettingsChange).toHaveBeenCalledWith(
-        expect.objectContaining({
-          selectedCharacters: expect.arrayContaining(['GEJA', 'PRANJAL']),
-        })
-      );
-    });
-
-    it('supports Unselect All to clear all character selections', () => {
-      const onSettingsChange = vi.fn();
-      render(
-        <HighlightCharactersModal
-          isOpen={true}
-          onClose={vi.fn()}
-          detectedCharacters={['GEJA', 'PRANJAL']}
-          settings={{
-            enabled: true,
-            color: 'rgba(167, 139, 250, 0.35)',
-            selectedCharacters: ['GEJA', 'PRANJAL'],
-          }}
-          onSettingsChange={onSettingsChange}
-        />
-      );
-
-      const unselectAllBtn = screen.getByRole('button', { name: /Unselect all/i });
-      fireEvent.click(unselectAllBtn);
-
-      expect(onSettingsChange).toHaveBeenCalledWith(
-        expect.objectContaining({
-          selectedCharacters: [],
-        })
-      );
-    });
-
-    it('allows choosing a highlight color from the palette', () => {
-      const onSettingsChange = vi.fn();
-      render(
-        <HighlightCharactersModal
-          isOpen={true}
-          onClose={vi.fn()}
-          detectedCharacters={['GEJA']}
-          settings={{
-            enabled: true,
-            color: HIGHLIGHT_COLORS[0].color,
-            selectedCharacters: ['GEJA'],
-          }}
-          onSettingsChange={onSettingsChange}
-        />
-      );
-
-      const yellowBtn = screen.getByTitle('Yellow Highlight');
-      fireEvent.click(yellowBtn);
-
-      expect(onSettingsChange).toHaveBeenCalledWith(
-        expect.objectContaining({
-          color: HIGHLIGHT_COLORS[1].color,
-        })
-      );
-    });
-
-    it('provides enable/disable toggle without destroying selected characters', () => {
-      const onSettingsChange = vi.fn();
-      render(
-        <HighlightCharactersModal
-          isOpen={true}
-          onClose={vi.fn()}
-          detectedCharacters={['GEJA']}
-          settings={{
-            enabled: true,
-            color: 'rgba(167, 139, 250, 0.35)',
-            selectedCharacters: ['GEJA'],
-          }}
-          onSettingsChange={onSettingsChange}
-        />
-      );
-
-      const toggleCheckbox = screen.getByLabelText(/Toggle character highlighting/i);
-      fireEvent.click(toggleCheckbox);
-
-      expect(onSettingsChange).toHaveBeenCalledWith(
-        expect.objectContaining({
-          enabled: false,
-          selectedCharacters: ['GEJA'], // Kept intact
-        })
-      );
     });
   });
 });

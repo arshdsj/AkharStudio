@@ -257,6 +257,9 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       focus: () => {
         editorRef.current?.focus();
       },
+      focusBlockById: (blockId: string) => {
+        return editorRef.current?.focusBlockById?.(blockId) ?? false;
+      },
       insertText: (text: string) => {
         editorRef.current?.insertText(text);
       },
@@ -327,6 +330,15 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       },
       scrollCursorIntoView: () => {
         editorRef.current?.scrollCursorIntoView?.();
+      },
+      syncWithDraft: (newDraft: ScriptDraft) => {
+        editorRef.current?.syncWithDraft?.(newDraft);
+      },
+      undo: () => {
+        return editorRef.current?.undo?.() ?? false;
+      },
+      redo: () => {
+        return editorRef.current?.redo?.() ?? false;
       },
     }));
 

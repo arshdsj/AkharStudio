@@ -54,17 +54,21 @@ import { exportToFountain } from '../core/export/fountainExporter';
 import { importFromFountain } from '../core/export/fountainImporter';
 import { exportProjectBundle, importProjectBundle } from '../core/storage/projectBundle';
 import { AboutModal } from './components/AboutModal';
+import { AccountModal } from './components/AccountModal';
+import { CloudAuthProvider, useCloudAuth } from './context/CloudAuthContext';
+import { CloudSyncProvider } from './context/CloudSyncContext';
+import { ConflictResolutionModal } from './components/ConflictResolutionModal';
+import { InitialSyncModal } from './components/InitialSyncModal';
 import { CloseConfirmationModal } from './components/CloseConfirmationModal';
 import { CreateVersionModal } from './components/CreateVersionModal';
 import { SwitchVersionModal } from './components/SwitchVersionModal';
 import { RemoveVersionModal } from './components/RemoveVersionModal';
 import { PasteConvertModal } from './components/PasteConvertModal';
 import { DirectPastePromptModal } from './components/DirectPastePromptModal';
-import { HighlightCharactersModal } from './components/HighlightCharactersModal';
-import { ExportPdfOptions } from './components/ExportModal';
+import { ExportPdfOptions, ExportSceneItem, ScopedExportOptions } from './components/ExportModal';
+import { extractScenes, filterDraftBySceneIds } from '../core/model/sceneManager';
 import { FindBar } from './components/FindBar';
 import { SearchState } from '../core/editor/searchPlugin';
-import { normalizeCharacterName } from '../core/editor/contd';
 import { HighlightCharactersSetting } from '../types/screenplay';
 import { getStoredTheme, setTheme as applyAndSaveTheme, ThemeMode } from './utils/theme';
 import {
@@ -72,12 +76,20 @@ import {
   getStoredPaginationEngine,
   setStoredPaginationEngine,
 } from './utils/paginationSetting';
+import {
+  getProjectPagePosition,
+  saveProjectPagePosition,
+  resolveTargetBlockForRestoration,
+} from './utils/lastPageStorage';
 
-export const App: React.FC = () => {
+export const AppContent: React.FC = () => {
+  const { authState, user: cloudUser } = useCloudAuth();
+  const prevAuthActorRef = useRef<string | null | undefined>(undefined);
   const [project, setProject] = useState<ScriptProject>(() => createDefaultProject());
   const [projectSource, setProjectSource] = useState<ProjectSource>('database');
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('clean');
+  const [lastSavedAt, setLastSavedAt] = useState<number>(() => Date.now());
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
   const [recoverySnapshot, setRecoverySnapshot] = useState<RecoverySnapshot | SessionRecoveryCheckpoint | null>(null);
 
@@ -114,7 +126,6 @@ export const App: React.FC = () => {
   const [libraryModalOpen, setLibraryModalOpen] = useState<boolean>(false);
   const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
   const [aboutModalOpen, setAboutModalOpen] = useState<boolean>(false);
-  const [highlightModalOpen, setHighlightModalOpen] = useState<boolean>(false);
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [highlightedBlocksForExport, setHighlightedBlocksForExport] = useState<ScreenplayBlock[] | null>(null);
   const [showWordCount, setShowWordCount] = useState<boolean>(() => {
@@ -292,6 +303,9 @@ export const App: React.FC = () => {
   const lastSavedRevisionRef = useRef(project.revision);
   const lastSavedTimeRef = useRef(Date.now());
   const lastPaginationResultRef = useRef<PaginationResult | null>(null);
+  const restoringProjectIdRef = useRef<string | null>(null);
+  const activeProjectIdRef = useRef<string>(project.id);
+  activeProjectIdRef.current = project.id;
 
   // Dynamic current page tracking based on active block in screenplay
   const currentPage = useMemo(() => {
@@ -308,6 +322,56 @@ export const App: React.FC = () => {
     }
     return Math.min(stats.pageCount, Math.max(1, Math.floor(linesSoFar / 54) + 1));
   }, [activeBlock, activeDraft.blocks, stats.pageCount]);
+
+  // Restore last active page/block independently per project after project & blocks finish loading
+  useEffect(() => {
+    const targetProjectId = project.id;
+    lastPaginationResultRef.current = null;
+    const blocks = activeDraft.blocks || [];
+    const saved = getProjectPagePosition(targetProjectId);
+
+    if (!saved || blocks.length === 0) {
+      restoringProjectIdRef.current = null;
+      return;
+    }
+
+    restoringProjectIdRef.current = targetProjectId;
+    let cancelled = false;
+
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled || activeProjectIdRef.current !== targetProjectId) {
+        return;
+      }
+      const targetBlock = resolveTargetBlockForRestoration(
+        blocks,
+        saved,
+        lastPaginationResultRef.current
+      );
+      if (targetBlock) {
+        editorRef.current?.focusBlockById?.(targetBlock.id);
+        setActiveBlock(targetBlock);
+      }
+      restoringProjectIdRef.current = null;
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [project.id]);
+
+  // Persist active page/block per project (guarded against overwriting during project restoration)
+  useEffect(() => {
+    if (restoringProjectIdRef.current === project.id) return;
+    if (!activeBlock?.id) return;
+    if (!activeDraft.blocks.some((b) => b.id === activeBlock.id)) return;
+
+    saveProjectPagePosition(project.id, {
+      blockId: activeBlock.id,
+      pageNumber: currentPage,
+      draftId: activeDraft.id,
+    });
+  }, [activeBlock?.id, currentPage, project.id, activeDraft.id, activeDraft.blocks]);
 
   // Word count toggle persistence (Requirement 4)
   const handleToggleWordCount = (val: boolean) => {
@@ -342,24 +406,56 @@ export const App: React.FC = () => {
     }));
   };
 
-  // Detected characters from active draft in order of appearance (Requirement 5.A)
-  const detectedCharacters = useMemo(() => {
-    const chars = new Set<string>();
-    for (const block of activeDraft.blocks) {
-      if (block.type === 'character' && block.text.trim()) {
-        const name = normalizeCharacterName(block.text.trim());
-        if (name) chars.add(name);
-      }
-    }
-    return Array.from(chars);
-  }, [activeDraft.blocks]);
-
   // Capture selection reliably before opening export dialog (Requirement 3.C)
   const handleOpenExport = useCallback(() => {
     const selected = editorRef.current?.getSelectedBlocks() || null;
     setHighlightedBlocksForExport(selected);
     setExportModalOpen(true);
   }, []);
+
+  const exportScenes: ExportSceneItem[] = useMemo(() => {
+    if (!exportModalOpen) return [];
+    const extracted = extractScenes(activeDraft);
+    const blockPageMap = lastPaginationResultRef.current?.blockPageMap;
+    const totalBlocks = Math.max(1, activeDraft.blocks?.length || 1);
+    const maxPages = Math.max(1, stats.pageCount);
+    return extracted.map((sc) => {
+      let fromPage = Math.max(
+        1,
+        Math.min(maxPages, Math.floor((sc.startIndex / totalBlocks) * maxPages) + 1)
+      );
+      let toPage = Math.max(
+        fromPage,
+        Math.min(
+          maxPages,
+          Math.floor((Math.max(sc.startIndex, sc.endIndex - 1) / totalBlocks) * maxPages) + 1
+        )
+      );
+      if (blockPageMap) {
+        let minP = Infinity;
+        let maxP = -Infinity;
+        for (const blk of sc.blocks) {
+          const pagesForBlk = blockPageMap.get(blk.id);
+          if (pagesForBlk && pagesForBlk.length > 0) {
+            minP = Math.min(minP, pagesForBlk[0]);
+            maxP = Math.max(maxP, pagesForBlk[pagesForBlk.length - 1]);
+          }
+        }
+        if (minP !== Infinity && maxP !== -Infinity) {
+          fromPage = minP;
+          toPage = maxP;
+        }
+      }
+      return {
+        id: sc.id,
+        number: String(sc.sceneNumber),
+        heading: sc.headingText,
+        fromPage,
+        toPage,
+        length: Math.max(0.5, toPage - fromPage + 1),
+      };
+    });
+  }, [exportModalOpen, activeDraft, stats.pageCount]);
 
   // Checkpoint session recorder helper (Stage 1.C)
   const recordSessionCheckpoint = useCallback(async (projToRecord: ScriptProject) => {
@@ -409,6 +505,7 @@ export const App: React.FC = () => {
         await recordSessionCheckpoint(targetProj);
         lastSavedRevisionRef.current = savingRevision;
         lastSavedTimeRef.current = Date.now();
+        setLastSavedAt(Date.now());
 
         // Prevent race condition: only transition to 'clean' if no newer edits occurred during the save
         if (projectRef.current.revision <= savingRevision) {
@@ -479,6 +576,9 @@ export const App: React.FC = () => {
 
           const recents = await window.electronAPI.getRecentProjects();
           setRecentProjects(recents);
+
+          // Phase 3 Persistence Hardening: Reconcile and migrate global custom dictionary
+          await globalCustomDict.syncWithDatabase();
         } catch (err) {
           console.error('Initialization error:', err);
         }
@@ -559,6 +659,7 @@ export const App: React.FC = () => {
       // Direct database save (Requirement 1: Database is single source of truth)
       await window.electronAPI.dbSaveProject(project);
       setSaveStatus('clean');
+      setLastSavedAt(Date.now());
       const recents = await window.electronAPI.getRecentProjects();
       setRecentProjects(recents);
     } catch (err) {
@@ -700,6 +801,7 @@ export const App: React.FC = () => {
         showToast(`Restored ${res.restoredProjectCount || 0} screenplay(s) from backup`);
         const recents = await window.electronAPI.getRecentProjects();
         setRecentProjects(recents);
+        await globalCustomDict.syncWithDatabase();
       }
     } catch (err) {
       console.error('Database backup restore failed:', err);
@@ -731,6 +833,54 @@ export const App: React.FC = () => {
     handleExportDatabaseBackup,
     handleRestoreDatabaseBackup,
   ]);
+
+  // Refresh account-scoped recent projects and clear foreign active project on auth transitions
+  useEffect(() => {
+    if (!window.electronAPI?.getRecentProjects || authState === 'restoring') {
+      return;
+    }
+    const actorKey =
+      authState === 'authenticated' || authState === 'auth_unverified'
+        ? (cloudUser?.id ?? null)
+        : authState === 'offline_unverified'
+          ? 'offline_unverified'
+          : null;
+
+    let cancelled = false;
+    window.electronAPI
+      .getRecentProjects()
+      .then(async (recents) => {
+        if (cancelled) return;
+        setRecentProjects(recents);
+
+        const prevActor = prevAuthActorRef.current;
+        prevAuthActorRef.current = actorKey;
+
+        // If auth actor changed after mount and current DB project is no longer accessible, clear it
+        if (
+          prevActor !== undefined &&
+          prevActor !== actorKey &&
+          projectSource === 'database' &&
+          window.electronAPI?.dbGetProject
+        ) {
+          const accessible = await window.electronAPI.dbGetProject(project.id);
+          if (!cancelled && !accessible) {
+            setHistory([]);
+            setFuture([]);
+            setProject(createDefaultProject());
+            setCurrentFilePath(null);
+            setSaveStatus('clean');
+          }
+        }
+      })
+      .catch(() => {
+        // ignore refresh errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, cloudUser?.id, project.id, projectSource]);
 
   // Listen to OS file association open event (e.g. double clicking .fountain or .scriptproject in file manager)
   useEffect(() => {
@@ -836,6 +986,8 @@ export const App: React.FC = () => {
     setFuture((prev) => [project, ...prev]);
     setProject(previous);
     setSaveStatus('dirty');
+    const prevDraft = getActiveDraft(previous);
+    editorRef.current?.syncWithDraft?.(prevDraft);
   };
 
   const handleRedo = () => {
@@ -845,6 +997,8 @@ export const App: React.FC = () => {
     setHistory((prev) => [...prev, project]);
     setProject(next);
     setSaveStatus('dirty');
+    const nextDraft = getActiveDraft(next);
+    editorRef.current?.syncWithDraft?.(nextDraft);
   };
 
   // Title changes
@@ -1007,6 +1161,14 @@ export const App: React.FC = () => {
     [flushSave]
   );
 
+  const handleSceneUpdateDraft = useCallback(
+    (updatedDraft: ScriptDraft) => {
+      handleDraftChange(updatedDraft);
+      editorRef.current?.syncWithDraft?.(updatedDraft);
+    },
+    [handleDraftChange]
+  );
+
   const handleContdChoice = (choice: ContdSetting) => {
     commitProjectChange({
       ...project,
@@ -1133,6 +1295,14 @@ export const App: React.FC = () => {
           modifiedAt: new Date().toISOString(),
           blocks: options.highlightedBlocks,
         };
+      } else if (options.exportArea === 'selected_scenes') {
+        const snapshotDraft = getActiveDraft(snapshot);
+        const filtered = filterDraftBySceneIds(snapshotDraft, options.selectedSceneIds || []);
+        if (filtered.selectedSceneCount === 0 || filtered.draft.blocks.length === 0) {
+          alert('Please select at least one valid scene to export.');
+          return;
+        }
+        customDraft = filtered.draft;
       } else if (options.exportArea === 'selected_pages' && options.pageRange) {
         pageRanges = `${options.pageRange.from}-${options.pageRange.to}`;
       }
@@ -1147,7 +1317,12 @@ export const App: React.FC = () => {
         password: options.password,
         preserveCharacterHighlights: options.preserveCharacterHighlights,
         useUnifiedPagination: isUnifiedPaginationActive && !isEditorFallback,
-        paginationResult: (!customDraft && options.paperSize === project.settings.paperSize) ? (lastPaginationResultRef.current || undefined) : undefined,
+        paginationResult:
+          options.exportArea !== 'selected_scenes' &&
+          !customDraft &&
+          options.paperSize === project.settings.paperSize
+            ? lastPaginationResultRef.current || undefined
+            : undefined,
       });
       if (res.success) {
         console.log('PDF exported successfully to:', res.filePath);
@@ -1159,11 +1334,36 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExportText = async () => {
-    const formattedText = exportToPlainText(activeDraft, project.metadata);
+  const resolveScopedDraft = useCallback(
+    (options?: ScopedExportOptions): { draft: ScriptDraft; title: string; isScoped: boolean } | null => {
+      if (!options?.selectedSceneIds) {
+        return { draft: activeDraft, title: project.title, isScoped: false };
+      }
+      const filtered = filterDraftBySceneIds(activeDraft, options.selectedSceneIds);
+      if (filtered.selectedSceneCount === 0 || filtered.draft.blocks.length === 0) {
+        alert('Please select at least one valid scene to export.');
+        return null;
+      }
+      const baseTitle = (project.title || 'Screenplay').trim() || 'Screenplay';
+      return {
+        draft: filtered.draft,
+        title: `${baseTitle} (selected scenes)`,
+        isScoped: true,
+      };
+    },
+    [activeDraft, project.title]
+  );
+
+  const handleExportText = async (options?: ScopedExportOptions) => {
+    const resolved = resolveScopedDraft(options);
+    if (!resolved) return;
+
+    const formattedText = exportToPlainText(resolved.draft, project.metadata, {
+      includeTitlePage: !resolved.isScoped,
+    });
     if (window.electronAPI) {
       try {
-        await window.electronAPI.exportTextFile(project.title, formattedText);
+        await window.electronAPI.exportTextFile(resolved.title, formattedText);
       } catch (err) {
         console.error('Text export failed:', err);
       }
@@ -1172,17 +1372,20 @@ export const App: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${project.title || 'Screenplay'}.txt`;
+      a.download = `${resolved.title || 'Screenplay'}.txt`;
       a.click();
       URL.revokeObjectURL(url);
     }
   };
 
-  const handleExportFountain = async () => {
-    const fountainText = exportToFountain(activeDraft, project.metadata);
+  const handleExportFountain = async (options?: ScopedExportOptions) => {
+    const resolved = resolveScopedDraft(options);
+    if (!resolved) return;
+
+    const fountainText = exportToFountain(resolved.draft, project.metadata);
     if (window.electronAPI) {
       try {
-        await window.electronAPI.exportFountainFile(project.title, fountainText);
+        await window.electronAPI.exportFountainFile(resolved.title, fountainText);
       } catch (err) {
         console.error('Fountain export failed:', err);
       }
@@ -1191,27 +1394,42 @@ export const App: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${project.title || 'Screenplay'}.fountain`;
+      a.download = `${resolved.title || 'Screenplay'}.fountain`;
       a.click();
       URL.revokeObjectURL(url);
     }
   };
 
-  const handleExportNativeProject = async () => {
+  const handleExportNativeProject = async (options?: ScopedExportOptions) => {
+    const snapshot: ScriptProject = JSON.parse(JSON.stringify(project));
+    let exportTitle = project.title;
+
+    if (options?.selectedSceneIds) {
+      const snapshotActiveDraft = getActiveDraft(snapshot);
+      const filtered = filterDraftBySceneIds(snapshotActiveDraft, options.selectedSceneIds);
+      if (filtered.selectedSceneCount === 0 || filtered.draft.blocks.length === 0) {
+        alert('Please select at least one valid scene to export.');
+        return;
+      }
+      snapshot.drafts = [filtered.draft];
+      snapshot.activeDraftId = filtered.draft.id;
+      const baseTitle = (project.title || 'Screenplay').trim() || 'Screenplay';
+      exportTitle = `${baseTitle} (selected scenes)`;
+    }
+
     if (window.electronAPI) {
       try {
-        const snapshot: ScriptProject = JSON.parse(JSON.stringify(project));
-        await window.electronAPI.exportProjectBundleDialog(project.title, snapshot);
+        await window.electronAPI.exportProjectBundleDialog(exportTitle, snapshot);
       } catch (err) {
         console.error('Project bundle export failed:', err);
       }
     } else {
-      const json = exportProjectBundle(project);
+      const json = exportProjectBundle(snapshot);
       const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${project.title || 'Screenplay'}.scriptproject`;
+      a.download = `${exportTitle || 'Screenplay'}.scriptproject`;
       a.click();
       URL.revokeObjectURL(url);
     }
@@ -1248,12 +1466,14 @@ export const App: React.FC = () => {
     try {
       const res = await window.electronAPI.importProjectBundleDialog();
       if (res && res.content) {
-        // STORE-02: import as new project with fresh IDs and save into DB
+        // STORE-02: import as new project with fresh IDs and save into DB with collision safety
         const newProj = importProjectBundle(res.content, true);
-        await window.electronAPI.dbSaveProject(newProj);
+        const savedProj = window.electronAPI.dbImportProject
+          ? await window.electronAPI.dbImportProject(newProj)
+          : (await window.electronAPI.dbSaveProject(newProj), newProj);
         setHistory([]);
         setFuture([]);
-        setProject(newProj);
+        setProject(savedProj);
         setCurrentFilePath(null);
         setProjectSource('database');
         setSaveStatus('clean');
@@ -1448,8 +1668,8 @@ export const App: React.FC = () => {
           onToggleWordCount={handleToggleWordCount}
           highlightCharactersSetting={highlightCharactersSetting}
           onHighlightCharactersSettingChange={handleHighlightCharactersChange}
-          onOpenHighlightCharacters={() => setHighlightModalOpen(true)}
-          onOpenCustomDictionary={() => setCustomDictionaryOpen(true)}
+          customDict={globalCustomDict}
+          onOpenCustomDictionary={() => {}}
           onOpenRomanConverter={handleOpenRomanConverter}
           onOpenHelp={() => setHelpModalOpen(true)}
           onOpenAbout={() => setAboutModalOpen(true)}
@@ -1458,10 +1678,19 @@ export const App: React.FC = () => {
           draft={activeDraft}
           onToggleKeyboard={() => setVirtualKeyboardOpen((prev) => !prev)}
           onSceneSwitch={handleSceneSwitch}
+          activeBlockId={activeBlock?.id}
+          onUpdateDraft={handleSceneUpdateDraft}
           theme={theme}
           onThemeChange={handleThemeChange}
           paginationEngine={paginationEngine}
           onPaginationEngineChange={handlePaginationEngineChange}
+          projectTitle={project.title}
+          saveStatus={saveStatus}
+          lastSavedAt={lastSavedAt}
+          onSaveNow={handleSave}
+          onBackupNow={handleExportDatabaseBackup}
+          onOpenExport={handleOpenExport}
+          projectCount={recentProjects.length || 1}
         />
 
         {/* Screenplay Document Canvas & Scroller */}
@@ -1496,7 +1725,6 @@ export const App: React.FC = () => {
             libraryModalOpen ||
             helpModalOpen ||
             aboutModalOpen ||
-            highlightModalOpen ||
             exportModalOpen ||
             diagnosticModalOpen ||
             customDictionaryOpen ||
@@ -1757,14 +1985,6 @@ export const App: React.FC = () => {
         onClose={() => setAboutModalOpen(false)}
       />
 
-      <HighlightCharactersModal
-        isOpen={highlightModalOpen}
-        onClose={() => setHighlightModalOpen(false)}
-        detectedCharacters={detectedCharacters}
-        settings={highlightCharactersSetting}
-        onSettingsChange={handleHighlightCharactersChange}
-      />
-
       <ContdPromptModal
         isOpen={contdPrompt.isOpen}
         characterName={contdPrompt.characterName}
@@ -1797,6 +2017,9 @@ export const App: React.FC = () => {
         currentPaperSize={project.settings.paperSize}
         totalPages={stats.pageCount}
         highlightedBlocks={highlightedBlocksForExport}
+        scenes={exportScenes}
+        enableOriginalPageRef={false}
+        onBackToScript={() => editorRef.current?.focus()}
         onExportPdf={handleExportPdf}
         onExportText={handleExportText}
         onExportFountain={handleExportFountain}
@@ -1837,6 +2060,23 @@ export const App: React.FC = () => {
           <span>{toastMessage}</span>
         </div>
       )}
+
+      {/* Account Management Modal (Phase 3A) */}
+      <AccountModal />
+
+      {/* Cloud Synchronisation Modals (Phase 4) */}
+      <ConflictResolutionModal />
+      <InitialSyncModal />
     </div>
+  );
+};
+
+export const App: React.FC = () => {
+  return (
+    <CloudAuthProvider>
+      <CloudSyncProvider>
+        <AppContent />
+      </CloudSyncProvider>
+    </CloudAuthProvider>
   );
 };

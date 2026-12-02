@@ -166,26 +166,26 @@ describe('Akhar Studio — UI/UX Enhancements & Design Refinements', () => {
       );
 
       // Verify Welcome title
-      expect(screen.getByText(/Welcome to Akhar Studio/i)).toBeInTheDocument();
+      expect(screen.getByText(/Studio/i)).toBeInTheDocument();
 
       // Verify backup buttons exist
-      const exportBtn = screen.getByRole('button', { name: /Export Database Backup/i });
-      const restoreBtn = screen.getByRole('button', { name: /Restore Database Backup/i });
+      const exportBtn = screen.getByRole('button', { name: /Back up now/i });
+      const restoreBtn = screen.getByRole('button', { name: /Restore…/i });
 
       expect(exportBtn).toBeInTheDocument();
       expect(restoreBtn).toBeInTheDocument();
 
-      // Tooltips appear smoothly on hover
-      fireEvent.mouseEnter(restoreBtn);
+      // Verify close tooltip appears on hover
+      const closeBtn = screen.getByRole('button', { name: 'Close' });
+      fireEvent.mouseEnter(closeBtn);
       await waitFor(() => {
-        expect(screen.getByText('Restore Database Backup...')).toBeInTheDocument();
+        expect(screen.getByText('Close (Esc)')).toBeInTheDocument();
       });
+      fireEvent.mouseLeave(closeBtn);
 
-      fireEvent.mouseLeave(restoreBtn);
-
-      // Verify exactly ONE primary action button
-      const newBtns = screen.getAllByRole('button', { name: /New Screenplay/i });
-      expect(newBtns).toHaveLength(1);
+      // Verify exactly ONE primary solid accent button (.ds-btn--primary)
+      const primaryBtns = document.querySelectorAll('.lc .ds-btn--primary');
+      expect(primaryBtns).toHaveLength(1);
     });
   });
 
@@ -288,7 +288,7 @@ describe('Akhar Studio — UI/UX Enhancements & Design Refinements', () => {
       expect(onThemeChange).toHaveBeenCalledWith('light');
 
       // Verify Paper Format controls (US Letter, A4)
-      const a4Btn = screen.getByRole('radio', { name: 'A4' });
+      const a4Btn = screen.getByRole('radio', { name: /^A4/ });
       expect(a4Btn).toBeInTheDocument();
       fireEvent.click(a4Btn);
       expect(onPaperSizeChange).toHaveBeenCalledWith('a4');

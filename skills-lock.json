@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "skills": {
+    "appwrite-cli": {
+      "source": "appwrite/skills",
+      "commit": "6c5a1dd1b8b7d36213f74f96845bd5f26575480b",
+      "sourceType": "github",
+      "skillPath": "skills/appwrite-cli/SKILL.md",
+      "computedHash": "9d47f691eb40efcd98d86664dac5ca9c8bfca785901e0817b21d6cda4b9cb49d"
+    },
+    "appwrite-typescript": {
+      "source": "appwrite/skills",
+      "commit": "6c5a1dd1b8b7d36213f74f96845bd5f26575480b",
+      "sourceType": "github",
+      "skillPath": "skills/appwrite-typescript/SKILL.md",
+      "computedHash": "27a5af695061d6a0711ede2f45d932dd1db9884665dfe0e269794b53e3fcb50e"
+    }
+  }
+}

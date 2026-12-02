@@ -1,0 +1,82 @@
+/* ==========================================================================
+   panel.css — side-panel refresh. ADDITIVE. Load AFTER tokens.css,
+   components.css, themes.css, motion.css. Changes no existing rule or token.
+
+   Adds:  .ds-switch-row--described   switch + label + description, no card
+          .ds-themes / .ds-theme      appearance tiles with live thumbnails
+          .ds-choices / .ds-choice    two-line selectable options (paper size)
+          .ds-account                 signed-out / signed-in identity block
+          .ds-btn-pair                two equal buttons on one row
+          .ds-status                  one-line status text
+   Nothing here draws a border, adds a radius or a shadow.
+   ========================================================================== */
+
+:root {
+  --text-success: var(--green-800);
+  /* Theme thumbnails depict OTHER themes, so they are fixed colours, not semantic tokens. */
+  --thumb-dark-desk:    #161616;  --thumb-dark-page:    #2d2d2d;  --thumb-dark-ink:    #767676;
+  --thumb-darker-desk:  #0a0a0a;  --thumb-darker-page:  #1b1b1b;  --thumb-darker-ink:  #5c5c5c;
+  --thumb-light-desk:   #d9d9d9;  --thumb-light-page:   #ffffff;  --thumb-light-ink:   #8a8a8a;
+}
+:root[data-theme="light"] { --text-success: #1c7a43; }
+
+/* ---- Switch row with a description: no icon tile, no card ------------------
+   The label line is exactly as tall as the switch, so the two align without offsets. */
+.ds-switch-row--described { align-items: flex-start; min-height: 0; cursor: default; }
+.ds-switch-row--described .ds-switch-row__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ds-switch-row--described .ds-label { line-height: var(--switch-h); cursor: pointer; }
+.ds-switch-row--described .ds-help { max-width: 36ch; }          /* wraps, never truncates with an ellipsis */
+
+/* ---- Appearance tiles -------------------------------------------------------
+   Selection = fill behind thumbnail + label (same tint as a selected row).
+   The group bleeds 4px so thumbnails line up with the 16px panel edge.        */
+.ds-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-1); margin: 0 calc(var(--space-1) * -1); }
+.ds-theme { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-2);
+            border: 0; background: none; border-radius: var(--radius-sm); color: var(--text-secondary);
+            font: inherit; cursor: pointer; text-align: center;
+            transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.ds-theme:hover { background: var(--surface-hover); color: var(--text-primary); }
+.ds-theme:active { background: var(--surface-pressed); }
+.ds-theme:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ds-theme[aria-checked="true"] { background: var(--surface-selected); color: var(--text-primary); font-weight: var(--weight-medium); }
+.ds-theme__thumb { display: grid; grid-template-columns: 22% 1fr; width: 100%; height: 52px; border-radius: 3px; overflow: hidden; background: var(--thumb-desk); }
+.ds-theme__thumb i { display: block; }
+.ds-theme__thumb i:first-child { background: var(--thumb-desk); filter: brightness(.9); }
+.ds-theme__page { position: relative; margin: 8px 10px 0 8px; background: var(--thumb-page); border-radius: 2px 2px 0 0; }
+.ds-theme__page::before, .ds-theme__page::after { content: ""; position: absolute; left: 6px; height: 2px; border-radius: 1px; background: var(--thumb-ink); }
+.ds-theme__page::before { top: 8px; width: 48%; }
+.ds-theme__page::after  { top: 14px; width: 70%; box-shadow: 0 6px 0 var(--thumb-ink), 0 12px 0 var(--thumb-ink); }
+.ds-theme[data-theme-value="dark"]   { --thumb-desk: var(--thumb-dark-desk);   --thumb-page: var(--thumb-dark-page);   --thumb-ink: var(--thumb-dark-ink); }
+.ds-theme[data-theme-value="darker"] { --thumb-desk: var(--thumb-darker-desk); --thumb-page: var(--thumb-darker-page); --thumb-ink: var(--thumb-darker-ink); }
+.ds-theme[data-theme-value="light"]  { --thumb-desk: var(--thumb-light-desk);  --thumb-page: var(--thumb-light-page);  --thumb-ink: var(--thumb-light-ink); }
+
+/* ---- Two-line choices (paper size): name + detail, selection = tint ---------- */
+.ds-choices { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.ds-choice { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: 44px;
+             padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-sm); background: var(--surface-control);
+             color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+             transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.ds-choice:hover { background: var(--surface-hover); }
+.ds-choice:active { background: var(--surface-pressed); }
+.ds-choice:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ds-choice__name { font-weight: var(--weight-medium); }
+.ds-choice__meta { color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-tight); }
+.ds-choice[aria-checked="true"] { background: var(--surface-selected); }
+.ds-choice[aria-checked="true"] .ds-choice__meta { color: var(--text-primary); opacity: .8; }
+
+/* ---- Account block: plain text + buttons, no card -------------------------- */
+.ds-account { display: flex; flex-direction: column; gap: var(--space-3); }
+.ds-account__who { display: flex; flex-direction: column; gap: 2px; }
+.ds-account__name { font-size: var(--text-md); font-weight: var(--weight-medium); }
+.ds-btn-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.ds-btn-pair .ds-btn { padding: 0 var(--space-2); white-space: nowrap; }
+
+/* ---- Status line + inline actions -------------------------------------------- */
+.ds-status { margin: 0; display: flex; gap: var(--space-1); flex-wrap: wrap; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--leading-body); }
+.ds-status__ok { color: var(--text-success); font-weight: var(--weight-medium); }
+
+/* ---- List rows: one icon column, one colour ------------------------------------ */
+.ds-list .ds-row__icon { color: var(--text-secondary); }
+.ds-row--two-line .ds-row__icon { align-self: center; }
+
+@media (prefers-reduced-motion: reduce) { .ds-theme, .ds-choice { transition-duration: 1ms !important; } }

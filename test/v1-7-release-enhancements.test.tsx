@@ -153,24 +153,24 @@ describe('v1.7 User-Requested Enhancements Suite', () => {
       );
 
       // Right-click on the first screenplay
-      const projectRow = screen.getByText('Baba Balak Nath').closest('button')!;
+      const projectRow = screen.getAllByRole('option')[0];
       fireEvent.contextMenu(projectRow, { clientX: 300, clientY: 250 });
 
       // Context menu must appear
-      expect(screen.getByText('Open Screenplay')).toBeInTheDocument();
-      expect(screen.getByText('Export as PDF...')).toBeInTheDocument();
-      expect(screen.getByText('Export as Fountain (.fountain)...')).toBeInTheDocument();
-      expect(screen.getByText('Export Project Bundle...')).toBeInTheDocument();
-      expect(screen.getByText('Save As...')).toBeInTheDocument();
-      expect(screen.getByText('Delete Screenplay')).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Open screenplay/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Export as PDF…/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Export as Fountain…/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Export project bundle…/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Save as…/i })).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: /Delete screenplay/i })).toBeInTheDocument();
 
-      // Click "Export as PDF..."
-      fireEvent.click(screen.getByText('Export as PDF...'));
+      // Click "Export as PDF…"
+      fireEvent.click(screen.getByRole('menuitem', { name: /Export as PDF…/i }));
       expect(onExport).toHaveBeenCalledWith(mockRecents[0], 'pdf');
 
-      // Right-click again and click "Delete Screenplay"
+      // Right-click again and click "Delete screenplay"
       fireEvent.contextMenu(projectRow, { clientX: 300, clientY: 250 });
-      fireEvent.click(screen.getByText('Delete Screenplay'));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Delete screenplay/i }));
       expect(onDelete).toHaveBeenCalledWith(mockRecents[0]);
     });
 

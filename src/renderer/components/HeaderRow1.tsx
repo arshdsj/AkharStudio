@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { SaveStatus, ProjectSource } from '../../types/screenplay';
 import { AkharStudioLogo } from './AkharStudioLogo';
+import { AccountEntryButton } from './AccountEntryButton';
+import { CloudSyncIndicator } from './CloudSyncIndicator';
 
 interface HeaderRow1Props {
   title: string;
@@ -27,6 +29,7 @@ interface HeaderRow1Props {
   onOpenLibrary: () => void;
   onOpenSearch: () => void;
   onRetrySave: () => void;
+  onOpenAccount?: () => void;
   onExpandTitlePage?: () => void;
   onOpenCustomDictionary?: () => void;
   onOpenDiagnostics?: () => void;
@@ -47,6 +50,7 @@ export const HeaderRow1: React.FC<HeaderRow1Props> = ({
   onOpenLibrary,
   onOpenSearch,
   onRetrySave,
+  onOpenAccount,
   onExpandTitlePage,
   onOpenDiagnostics: _onOpenDiagnostics = () => {},
   isDiagnosticsRecording: _isDiagnosticsRecording = false,
@@ -244,6 +248,16 @@ export const HeaderRow1: React.FC<HeaderRow1Props> = ({
             </button>
           )}
         </div>
+
+        <div style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
+
+        {/* Cloud Sync Status Indicator (Phase 4) */}
+        <CloudSyncIndicator />
+
+        <div style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
+
+        {/* Account Entry Button (Phase 3A) */}
+        <AccountEntryButton onOpen={onOpenAccount} />
 
         <div style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
 

@@ -56,15 +56,14 @@ describe('Database-First Project Management & Welcome Screen', () => {
         />
       );
 
-      // Verify New Screenplay has exactly ONE instance (no duplicates)
-      const newButtons = screen.getAllByRole('button', { name: /New Screenplay/i });
-      expect(newButtons).toHaveLength(1);
-      const newBtn = newButtons[0];
+      // Verify New Screenplay in rail
+      const newBtn = screen.getByRole('button', { name: /New screenplay/i });
+      expect(newBtn).toBeInTheDocument();
 
-      // Verify Open File, Restore Backup, and Export Database exist
-      const openBtn = screen.getByRole('button', { name: /Open File/i });
-      const restoreBtn = screen.getByRole('button', { name: /Restore Database Backup/i });
-      const exportBtn = screen.getByRole('button', { name: /Export Database Backup/i });
+      // Verify Open File, Restore, and Back up now exist
+      const openBtn = screen.getByRole('button', { name: /Open file…/i });
+      const restoreBtn = screen.getByRole('button', { name: /Restore…/i });
+      const exportBtn = screen.getByRole('button', { name: /Back up now/i });
 
       expect(newBtn).toBeInTheDocument();
       expect(openBtn).toBeInTheDocument();
@@ -102,27 +101,23 @@ describe('Database-First Project Management & Welcome Screen', () => {
         />
       );
 
-      // Both projects rendered
-      expect(screen.getByText('ਅੰਮ੍ਰਿਤ ਵੇਲਾ (Amrit Vela)')).toBeInTheDocument();
-      expect(screen.getByText('Legacy Exported Script')).toBeInTheDocument();
+      // Both projects rendered in list
+      const rows = screen.getAllByRole('option');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toHaveTextContent('ਅੰਮ੍ਰਿਤ ਵੇਲਾ (Amrit Vela)');
+      expect(rows[1]).toHaveTextContent('Legacy Exported Script');
 
-      // Check badges
-      const dbBadges = screen.getAllByText('Database');
-      const extBadges = screen.getAllByText('External File');
+      // First project is selected by default and its stage shows Database + stats
+      expect(screen.getByText(/Database · Edited/i)).toBeInTheDocument();
+      expect(screen.getByText('92')).toBeInTheDocument();
+      expect(screen.getByText('15,400')).toBeInTheDocument();
 
-      expect(dbBadges.length).toBeGreaterThanOrEqual(1);
-      expect(extBadges.length).toBeGreaterThanOrEqual(1);
+      // Selecting second project updates stage to show File source
+      fireEvent.click(rows[1]);
+      expect(screen.getByText(/File · Edited/i)).toBeInTheDocument();
 
-      // Check database stats
-      expect(screen.getByText(/92 pages · 15400 words/i)).toBeInTheDocument();
-
-      // Check external file path display
-      expect(screen.getByText('/Users/writer/Documents/LegacyExport.scriptproject')).toBeInTheDocument();
-
-      // Click recent project
-      const dbRow = screen.getByText('ਅੰਮ੍ਰਿਤ ਵੇਲਾ (Amrit Vela)').closest('button');
-      expect(dbRow).not.toBeNull();
-      fireEvent.click(dbRow!);
+      // Double-click or click Open button opens the selected screenplay
+      fireEvent.doubleClick(rows[0]);
       expect(onOpenRecent).toHaveBeenCalledWith(mockRecentProjects[0]);
     });
   });
