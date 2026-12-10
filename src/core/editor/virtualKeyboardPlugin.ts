@@ -21,11 +21,16 @@ import {
   KeyOutput,
   resolveContextualInput,
 } from './gurmukhiKeyboardMappings';
+import {
+  DEVANAGARI_KEY_CODE_MAP,
+  resolveDevanagariContextualInput,
+} from './devanagariKeyboardMappings';
 
 export const virtualKeyboardPluginKey = new PluginKey('virtualKeyboardPlugin');
 
 export interface VirtualKeyboardPluginOptions {
   isVirtualKeyboardActive: () => boolean;
+  getScriptMode?: () => 'pa' | 'hi';
   onShiftChange?: (isShift: boolean) => void;
   onAltOrCtrlChange?: (isAltOrCtrl: boolean) => void;
   onDeactivate?: () => void;
@@ -35,13 +40,20 @@ export interface VirtualKeyboardPluginOptions {
  * Inserts a KeyOutput (string or ContextualVowel) into the ProseMirror view
  * using the editor's transaction mechanism and contextual vowel logic.
  */
-export function insertVirtualKeyOutput(view: EditorView, output: KeyOutput) {
+export function insertVirtualKeyOutput(
+  view: EditorView,
+  output: KeyOutput,
+  scriptMode: 'pa' | 'hi' = 'pa'
+) {
   const { state, dispatch } = view;
   const { from, to } = state.selection;
   const $from = state.doc.resolve(from);
   const textBeforeCaret = $from.parent.textBetween(0, $from.parentOffset, undefined, ' ');
 
-  const { textToInsert, replaceLength } = resolveContextualInput(output, textBeforeCaret);
+  const { textToInsert, replaceLength } =
+    scriptMode === 'hi'
+      ? resolveDevanagariContextualInput(output, textBeforeCaret)
+      : resolveContextualInput(output, textBeforeCaret);
   if (!textToInsert) return;
 
   const insertPos = Math.max(0, from - (replaceLength || 0));
@@ -96,15 +108,24 @@ export function createVirtualKeyboardPlugin(options: VirtualKeyboardPluginOption
         // Ctrl+K / Alt+K -> ਖ਼
         // Ctrl+L / Alt+L -> ਲ਼
         // Ctrl+P / Alt+P -> ਫ਼
+        const activeScript = options.getScriptMode?.() || 'pa';
+        const activeKeyMap = activeScript === 'hi' ? DEVANAGARI_KEY_CODE_MAP : KEY_CODE_MAP;
         const isAltOrCtrl = event.altKey || event.ctrlKey;
-        if (isAltOrCtrl) {
-          const keyDef = KEY_CODE_MAP.get(event.code);
+        const isStandardEditShortcut =
+          event.ctrlKey &&
+          !event.altKey &&
+          ['KeyC', 'KeyV', 'KeyX', 'KeyZ', 'KeyY', 'KeyA', 'KeyO', 'KeyF'].includes(event.code);
+        if (isAltOrCtrl && !isStandardEditShortcut) {
+          const keyDef = activeKeyMap.get(event.code);
           if (keyDef && keyDef.alt) {
             event.preventDefault();
-            insertVirtualKeyOutput(view, keyDef.alt);
+            insertVirtualKeyOutput(view, keyDef.alt, activeScript);
             return true;
           }
           // Preserve all other platform / editor Ctrl & Alt combinations (Ctrl+C, Ctrl+V, etc.)
+          return false;
+        }
+        if (isStandardEditShortcut) {
           return false;
         }
 
@@ -134,19 +155,21 @@ export function createVirtualKeyboardPlugin(options: VirtualKeyboardPluginOption
           return true;
         }
 
-        // 7. Look up physical key code in the authoritative Gurmukhi keyboard mapping
-        const keyDef = KEY_CODE_MAP.get(event.code);
+        // 7. Look up physical key code in the active script keyboard mapping
+        const keyDef = activeKeyMap.get(event.code);
         if (!keyDef || keyDef.isSpecial) {
           return false;
         }
 
-        const output = event.shiftKey ? keyDef.shift : keyDef.normal;
+        const isCaps = Boolean(event.getModifierState?.('CapsLock'));
+        const effectiveShift = event.shiftKey !== isCaps;
+        const output = effectiveShift ? keyDef.shift : keyDef.normal;
         if (!output) {
           return false;
         }
 
         event.preventDefault();
-        insertVirtualKeyOutput(view, output);
+        insertVirtualKeyOutput(view, output, activeScript);
         return true;
       },
       handleDOMEvents: {

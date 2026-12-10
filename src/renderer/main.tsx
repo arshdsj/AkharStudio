@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { I18nProvider } from './context/I18nContext';
 import './index.css';
 // Phase 2: Run non-blocking Appwrite connectivity check through main-process IPC
 if (typeof window !== 'undefined' && window.electronAPI?.cloudPing) {
@@ -27,7 +28,9 @@ if (typeof window !== 'undefined' && window.electronAPI?.cloudPing) {
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <I18nProvider>
+        <App />
+      </I18nProvider>
     </ErrorBoundary>
   </React.StrictMode>
 );

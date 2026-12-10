@@ -441,7 +441,7 @@ describe('Milestone M2E.1: Production Readiness Audit', () => {
         settings: {
           paperSize: 'letter',
           contdSetting: 'on',
-          language: 'pa',
+          language: 'pa-Guru',
           spellcheck: true,
         },
       };

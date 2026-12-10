@@ -7,6 +7,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SuggestionItem } from '../../core/editor/autocomplete';
+import { useHidePersistentHints } from '../hooks/useHidePersistentHints';
 
 interface SuggestionPopupProps {
   isOpen: boolean;
@@ -18,6 +19,7 @@ interface SuggestionPopupProps {
   coords: { top: number; left: number; bottom?: number; right?: number } | null;
   isVirtualKeyboardOpen?: boolean;
   keyboardHeight?: number;
+  hidePersistentHints?: boolean;
 }
 
 export const SuggestionPopup: React.FC<SuggestionPopupProps> = ({
@@ -30,7 +32,9 @@ export const SuggestionPopup: React.FC<SuggestionPopupProps> = ({
   coords,
   isVirtualKeyboardOpen = false,
   keyboardHeight,
+  hidePersistentHints,
 }) => {
+  const shouldHideHints = useHidePersistentHints(hidePersistentHints);
   const containerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [, setTick] = useState(0);
@@ -120,30 +124,32 @@ export const SuggestionPopup: React.FC<SuggestionPopupProps> = ({
       }}
       className="w-64 max-h-56 overflow-hidden flex flex-col font-sans select-none"
     >
-      <div
-        className="px-3 py-1.5 uppercase font-semibold flex items-center justify-between"
-        style={{
-          boxShadow: 'inset 0 -1px 0 var(--line-separator)',
-          fontSize: 'var(--text-xs)',
-          letterSpacing: '.04em',
-          color: 'var(--text-secondary)',
-          background: 'var(--surface-sunken)',
-        }}
-      >
-        <span>{getTypeLabel()}</span>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClose();
+      {!shouldHideHints && (
+        <div
+          className="px-3 py-1.5 uppercase font-semibold flex items-center justify-between"
+          style={{
+            boxShadow: 'inset 0 -1px 0 var(--line-separator)',
+            fontSize: 'var(--text-xs)',
+            letterSpacing: '.04em',
+            color: 'var(--text-secondary)',
+            background: 'var(--surface-sunken)',
           }}
-          className="text-neutral-400 hover:text-neutral-200 transition-colors cursor-pointer text-xs p-0.5 rounded leading-none"
-          aria-label="Close suggestions"
-          title="Close (Escape)"
         >
-          ✕
-        </button>
-      </div>
+          <span>{getTypeLabel()}</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
+            className="text-neutral-400 hover:text-neutral-200 transition-colors cursor-pointer text-xs p-0.5 rounded leading-none"
+            aria-label="Close suggestions"
+            title="Close (Escape)"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div ref={listRef} className="overflow-y-auto p-1 space-y-0.5 max-h-48">
         {items.map((item, idx) => {

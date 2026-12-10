@@ -1,13 +1,23 @@
 /**
- * customDictionary.ts - Local-First Offline Custom Gurmukhi Dictionary
- * Manages user-defined Roman trigger/alias -> Gurmukhi mappings,
+ * customDictionary.ts - Local-First Offline Custom Dictionary (Punjabi & Hindi)
+ * Manages language-scoped Roman trigger/alias -> target script mappings,
  * TSV import/export, local persistence, and conflict prevention.
  */
 
+export type CustomDictionaryLanguage = 'pa-Guru' | 'hi-Deva';
+
+export function normalizeCustomDictLanguage(raw: unknown): CustomDictionaryLanguage {
+  if (raw === 'hi-Deva' || raw === 'hi') {
+    return 'hi-Deva';
+  }
+  return 'pa-Guru';
+}
+
 export interface CustomDictionaryEntry {
   id: string;
-  gurmukhi: string;
+  gurmukhi: string; // Target script word (Gurmukhi for pa-Guru, Devanagari for hi-Deva)
   aliases: string[]; // lowercased Roman triggers
+  language?: CustomDictionaryLanguage; // Defaults to 'pa-Guru' for backwards compatibility
   notes?: string;
   createdAt: number;
   updatedAt: number;
@@ -103,6 +113,7 @@ export class CustomDictionary {
       id,
       gurmukhi: normGurmukhi,
       aliases: normAliases,
+      language: normalizeCustomDictLanguage(raw.language),
       notes: typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : undefined,
       createdAt: typeof raw.createdAt === 'number' && !isNaN(raw.createdAt) ? raw.createdAt : now,
       updatedAt: typeof raw.updatedAt === 'number' && !isNaN(raw.updatedAt) ? raw.updatedAt : now,
@@ -223,8 +234,13 @@ export class CustomDictionary {
     }
   }
 
+  private aliasKey(language: CustomDictionaryLanguage, alias: string): string {
+    return `${language}:${CustomDictionary.normalizeRoman(alias)}`;
+  }
+
   private setInternal(entry: CustomDictionaryEntry): void {
     const normGurmukhi = CustomDictionary.normalizeGurmukhi(entry.gurmukhi);
+    const normLanguage = normalizeCustomDictLanguage(entry.language);
     const normAliases = Array.from(
       new Set(
         entry.aliases
@@ -236,38 +252,45 @@ export class CustomDictionary {
     const cleanEntry: CustomDictionaryEntry = {
       ...entry,
       gurmukhi: normGurmukhi,
+      language: normLanguage,
       aliases: normAliases,
     };
 
     this.entries.set(cleanEntry.id, cleanEntry);
     for (const alias of normAliases) {
-      this.aliasMap.set(alias, cleanEntry.id);
+      this.aliasMap.set(this.aliasKey(normLanguage, alias), cleanEntry.id);
     }
   }
 
   /**
-   * Find if an alias already exists in the dictionary
+   * Find if an alias already exists in the dictionary for the given language
    */
-  public findConflict(alias: string, excludeEntryId?: string): CustomDictionaryEntry | null {
-    const norm = CustomDictionary.normalizeRoman(alias);
-    const existingId = this.aliasMap.get(norm);
+  public findConflict(
+    alias: string,
+    excludeEntryId?: string,
+    language: CustomDictionaryLanguage = 'pa-Guru'
+  ): CustomDictionaryEntry | null {
+    const normLanguage = normalizeCustomDictLanguage(language);
+    const existingId = this.aliasMap.get(this.aliasKey(normLanguage, alias));
     if (!existingId || existingId === excludeEntryId) return null;
     return this.entries.get(existingId) || null;
   }
 
   /**
-   * Add a new entry.
-   * If allowOverwrite is false, throws an error if any alias already exists.
+   * Add a new entry scoped to the specified language ('pa-Guru' | 'hi-Deva').
+   * If allowOverwrite is false, throws an error if any alias already exists in that language.
    */
   public addEntry(
     gurmukhi: string,
     aliases: string[],
     notes?: string,
-    allowOverwrite: boolean = false
+    allowOverwrite: boolean = false,
+    language: CustomDictionaryLanguage = 'pa-Guru'
   ): CustomDictionaryEntry {
+    const normLanguage = normalizeCustomDictLanguage(language);
     const normGurmukhi = CustomDictionary.normalizeGurmukhi(gurmukhi);
     if (!normGurmukhi) {
-      throw new Error('Gurmukhi word cannot be empty');
+      throw new Error('Target word cannot be empty');
     }
 
     const normAliases = Array.from(
@@ -282,9 +305,9 @@ export class CustomDictionary {
       throw new Error('At least one Roman trigger/alias is required');
     }
 
-    // Check for alias conflicts
+    // Check for alias conflicts within the same language only
     for (const alias of normAliases) {
-      const conflict = this.findConflict(alias);
+      const conflict = this.findConflict(alias, undefined, normLanguage);
       if (conflict) {
         if (!allowOverwrite) {
           throw new Error(
@@ -307,6 +330,7 @@ export class CustomDictionary {
       id: `custom_${now}_${Math.random().toString(36).slice(2, 8)}`,
       gurmukhi: normGurmukhi,
       aliases: normAliases,
+      language: normLanguage,
       notes: notes?.trim() || undefined,
       createdAt: now,
       updatedAt: now,
@@ -320,7 +344,7 @@ export class CustomDictionary {
   }
 
   /**
-   * Update an existing entry
+   * Update an existing entry, preserving its language.
    */
   public updateEntry(
     id: string,
@@ -334,9 +358,10 @@ export class CustomDictionary {
       throw new Error(`Entry with id "${id}" not found`);
     }
 
+    const entryLanguage = normalizeCustomDictLanguage(existing.language);
     const normGurmukhi = CustomDictionary.normalizeGurmukhi(gurmukhi);
     if (!normGurmukhi) {
-      throw new Error('Gurmukhi word cannot be empty');
+      throw new Error('Target word cannot be empty');
     }
 
     const normAliases = Array.from(
@@ -351,9 +376,9 @@ export class CustomDictionary {
       throw new Error('At least one Roman trigger/alias is required');
     }
 
-    // Check conflicts
+    // Check conflicts within the entry's language only
     for (const alias of normAliases) {
-      const conflict = this.findConflict(alias, id);
+      const conflict = this.findConflict(alias, id, entryLanguage);
       if (conflict) {
         if (!allowOverwrite) {
           throw new Error(
@@ -372,15 +397,17 @@ export class CustomDictionary {
       }
     }
 
-    // Clear old aliases from map
+    // Clear old aliases from map for this entry's language
     for (const oldAlias of existing.aliases) {
-      if (this.aliasMap.get(oldAlias) === id) {
-        this.aliasMap.delete(oldAlias);
+      const key = this.aliasKey(entryLanguage, oldAlias);
+      if (this.aliasMap.get(key) === id) {
+        this.aliasMap.delete(key);
       }
     }
 
     existing.gurmukhi = normGurmukhi;
     existing.aliases = normAliases;
+    existing.language = entryLanguage;
     existing.notes = notes?.trim() || undefined;
     existing.updatedAt = Date.now();
 
@@ -398,9 +425,11 @@ export class CustomDictionary {
     const entry = this.entries.get(id);
     if (!entry) return false;
 
+    const entryLanguage = normalizeCustomDictLanguage(entry.language);
     for (const alias of entry.aliases) {
-      if (this.aliasMap.get(alias) === id) {
-        this.aliasMap.delete(alias);
+      const key = this.aliasKey(entryLanguage, alias);
+      if (this.aliasMap.get(key) === id) {
+        this.aliasMap.delete(key);
       }
     }
     this.entries.delete(id);
@@ -446,20 +475,28 @@ export class CustomDictionary {
   }
 
   /**
-   * Get all entries as an array sorted by Gurmukhi text
+   * Get all entries, optionally filtered by language ('pa-Guru' | 'hi-Deva').
    */
-  public getAllEntries(): CustomDictionaryEntry[] {
-    return Array.from(this.entries.values()).sort((a, b) =>
-      a.gurmukhi.localeCompare(b.gurmukhi, 'pa')
-    );
+  public getAllEntries(language?: CustomDictionaryLanguage): CustomDictionaryEntry[] {
+    const all = Array.from(this.entries.values());
+    const filtered = language
+      ? all.filter((e) => normalizeCustomDictLanguage(e.language) === language)
+      : all;
+    const locale = language === 'hi-Deva' ? 'hi' : 'pa';
+    return filtered.sort((a, b) => a.gurmukhi.localeCompare(b.gurmukhi, locale));
   }
 
   /**
-   * Get exact match Gurmukhi candidate(s) for a Roman input
+   * Get exact match target candidate(s) for a Roman input scoped to a language.
+   * Returns [] for English ('en') so neither script's dictionary leaks into English mode.
    */
-  public getExactMatches(roman: string): string[] {
-    const norm = CustomDictionary.normalizeRoman(roman);
-    const entryId = this.aliasMap.get(norm);
+  public getExactMatches(
+    roman: string,
+    language: CustomDictionaryLanguage | 'en' = 'pa-Guru'
+  ): string[] {
+    if (language === 'en') return [];
+    const normLanguage = normalizeCustomDictLanguage(language);
+    const entryId = this.aliasMap.get(this.aliasKey(normLanguage, roman));
     if (!entryId) return [];
     const entry = this.entries.get(entryId);
     return entry ? [entry.gurmukhi] : [];

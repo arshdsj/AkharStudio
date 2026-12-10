@@ -105,6 +105,26 @@ export const EXPECTED_NOTO_SANS_GURMUKHI: FontIdentityInfo = {
   yMax: 995,
 };
 
+export const EXPECTED_NOTO_SANS_DEVANAGARI: FontIdentityInfo = {
+  family: 'Noto Sans Devanagari',
+  postscriptName: 'NotoSansDevanagari-Regular',
+  version: 'Version 2.007',
+  sha256: '14ec4af41f27482216d1c2229f417ff9b1425e1babb014e57d1d40d03229853e',
+  unitsPerEm: 1000,
+  yMin: -530,
+  yMax: 1347,
+};
+
+export const EXPECTED_NOTO_SERIF_DEVANAGARI: FontIdentityInfo = {
+  family: 'Noto Serif Devanagari',
+  postscriptName: 'NotoSerifDevanagari-Regular',
+  version: 'Version 2.006',
+  sha256: '1191e07bfeb062d80e252eb85b0eafdfbda1e350707a2a60628668e8f677dbbb',
+  unitsPerEm: 1000,
+  yMin: -660,
+  yMax: 1397,
+};
+
 export const EXPECTED_COURIER_PRIME: FontIdentityInfo = {
   family: 'Courier Prime',
   postscriptName: 'CourierPrime-Regular',
@@ -458,21 +478,32 @@ export class FontMetricsProvider implements IFontMetricsProvider {
 
   /**
    * Detects whether Chromium substituted a generic fallback font.
-   * Compares the measured advance width of a characteristic Gurmukhi akshara
-   * against generic fallback families (e.g. monospace).
+   * Compares the measured advance width of a script-appropriate test string
+   * against generic fallback families.
    */
   private detectFallbackRendering(): boolean {
     const ctx = this.getOrCreateContext();
     if (!ctx) return false;
 
     try {
-      const testString = 'ਕ੍ਰਿੱਪਾ ਸ੍ਰੀ ਗੁੰਝਲ਼';
       const sizePx = 16; // 12pt
+      let testString = 'ਕ੍ਰਿੱਪਾ ਸ੍ਰੀ ਗੁੰਝਲ਼';
+      let targetFontSpec = `normal normal ${sizePx}px ${CANONICAL_FONT_STACK}`;
+      let fallbackFontSpec = `normal normal ${sizePx}px "__AkharNonExistentFallbackFont__", monospace`;
 
-      ctx.font = `normal normal ${sizePx}px ${CANONICAL_FONT_STACK}`;
+      if (this.family === EXPECTED_NOTO_SANS_DEVANAGARI.family || this.family === EXPECTED_NOTO_SERIF_DEVANAGARI.family) {
+        testString = 'क़्रिप्पा श्री गुंझल';
+        targetFontSpec = `normal normal ${sizePx}px "${this.family}", sans-serif`;
+      } else if (this.family === EXPECTED_COURIER_PRIME.family) {
+        testString = 'MMMMiiii1111llllWWWW';
+        targetFontSpec = `normal normal ${sizePx}px "Courier Prime", serif`;
+        fallbackFontSpec = `normal normal ${sizePx}px "__AkharNonExistentFallbackFont__", serif`;
+      }
+
+      ctx.font = targetFontSpec;
       const targetWidth = ctx.measureText(testString).width;
 
-      ctx.font = `normal normal ${sizePx}px "__AkharNonExistentFallbackFont__", monospace`;
+      ctx.font = fallbackFontSpec;
       const fallbackWidth = ctx.measureText(testString).width;
 
       // If target width exactly equals an intentionally non-existent font, fallback occurred
@@ -601,35 +632,46 @@ export class FontMetricsProvider implements IFontMetricsProvider {
 
   /**
    * Reports line-box metrics considering the scripts actually present in the text line.
-   * If Gurmukhi glyphs are present, returns the maximum font box of Noto Sans Gurmukhi and Courier Prime.
+   * If Gurmukhi or Devanagari glyphs are present, returns the maximum font box of the
+   * corresponding Noto Sans script font and Courier Prime.
    * If only Latin / ASCII glyphs are present, returns Courier Prime line box metrics.
    */
   public getLineBoxMetricsForText(text: string, fontSizePt = 12): LineBoxMetrics {
     const hasGurmukhi = /[\u0A00-\u0A7F]/.test(text);
-    const emNoto = EXPECTED_NOTO_SANS_GURMUKHI.unitsPerEm || 1000;
-    const notoAscent = ((EXPECTED_NOTO_SANS_GURMUKHI.yMax || 995) / emNoto) * fontSizePt;
-    const notoDescent = (Math.abs(EXPECTED_NOTO_SANS_GURMUKHI.yMin || -398) / emNoto) * fontSizePt;
-    const notoHeight = notoAscent + notoDescent;
+    const hasDevanagari = /[\u0900-\u097F]/.test(text);
 
     const emCourier = EXPECTED_COURIER_PRIME.unitsPerEm || 2048;
     const courierAscent = ((EXPECTED_COURIER_PRIME.yMax || 1827) / emCourier) * fontSizePt;
     const courierDescent = (Math.abs(EXPECTED_COURIER_PRIME.yMin || -526) / emCourier) * fontSizePt;
     const courierHeight = courierAscent + courierDescent;
 
+    let maxAscent = courierAscent;
+    let maxDescent = courierDescent;
+    let maxHeight = courierHeight;
+
     if (hasGurmukhi) {
-      return {
-        fontSizePt,
-        ascentPt: Number(Math.max(notoAscent, courierAscent).toFixed(4)),
-        descentPt: Number(Math.max(notoDescent, courierDescent).toFixed(4)),
-        lineBoxHeightPt: Number(Math.max(notoHeight, courierHeight).toFixed(4)),
-      };
+      const emNoto = EXPECTED_NOTO_SANS_GURMUKHI.unitsPerEm || 1000;
+      const notoAscent = ((EXPECTED_NOTO_SANS_GURMUKHI.yMax || 995) / emNoto) * fontSizePt;
+      const notoDescent = (Math.abs(EXPECTED_NOTO_SANS_GURMUKHI.yMin || -398) / emNoto) * fontSizePt;
+      maxAscent = Math.max(maxAscent, notoAscent);
+      maxDescent = Math.max(maxDescent, notoDescent);
+      maxHeight = Math.max(maxHeight, notoAscent + notoDescent);
+    }
+
+    if (hasDevanagari) {
+      const emDeva = EXPECTED_NOTO_SANS_DEVANAGARI.unitsPerEm || 1000;
+      const devaAscent = ((EXPECTED_NOTO_SANS_DEVANAGARI.yMax || 1347) / emDeva) * fontSizePt;
+      const devaDescent = (Math.abs(EXPECTED_NOTO_SANS_DEVANAGARI.yMin || -530) / emDeva) * fontSizePt;
+      maxAscent = Math.max(maxAscent, devaAscent);
+      maxDescent = Math.max(maxDescent, devaDescent);
+      maxHeight = Math.max(maxHeight, devaAscent + devaDescent);
     }
 
     return {
       fontSizePt,
-      ascentPt: Number(courierAscent.toFixed(4)),
-      descentPt: Number(courierDescent.toFixed(4)),
-      lineBoxHeightPt: Number(courierHeight.toFixed(4)),
+      ascentPt: Number(maxAscent.toFixed(4)),
+      descentPt: Number(maxDescent.toFixed(4)),
+      lineBoxHeightPt: Number(maxHeight.toFixed(4)),
     };
   }
 

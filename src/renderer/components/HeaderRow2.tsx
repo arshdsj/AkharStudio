@@ -5,24 +5,26 @@
 
 import React from 'react';
 import {
-  Plus,
-  Pencil,
   FileDown,
-  Layers,
-  X,
+  FileText,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import { ScriptDraft, PaperSize } from '../../types/screenplay';
+import { ScriptDraft } from '../../types/screenplay';
+import { VersionTabs } from './VersionTabs';
+import { SelectDropdown } from './SelectDropdown';
 
 interface HeaderRow2Props {
+  projectId?: string | null;
+  projectTitle?: string;
   drafts: ScriptDraft[];
   activeDraftId: string;
   onSelectDraft: (draftId: string) => void;
   onCreateDraft: () => void;
   onDeleteDraft?: (draftId: string) => void;
-  paperSize: PaperSize;
-  onPaperSizeChange: (size: PaperSize) => void;
+  hasActiveProject?: boolean;
+  isTitlePageExpanded?: boolean;
+  onToggleTitlePage?: () => void;
   zoom: number;
   onZoomChange: (zoom: number) => void;
   onOpenExport: () => void;
@@ -31,154 +33,114 @@ interface HeaderRow2Props {
 }
 
 export const HeaderRow2: React.FC<HeaderRow2Props> = ({
+  projectId = 'default',
+  projectTitle = 'Project',
   drafts,
   activeDraftId,
   onSelectDraft,
   onCreateDraft,
   onDeleteDraft,
-  paperSize,
-  onPaperSizeChange,
+  hasActiveProject,
+  isTitlePageExpanded = false,
+  onToggleTitlePage,
   zoom,
   onZoomChange,
   onOpenExport,
   sidebarOpen,
   onToggleSidebar,
 }) => {
+  const isProjectActive = hasActiveProject ?? Boolean(projectId);
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
+
+  const handleBarDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '.no-drag, button, input, select, a, [role="tab"], [role="button"], .tb-chip, .tb-vnew'
+      )
+    ) {
+      return;
+    }
+    if (!isMac) {
+      void window.electronAPI?.toggleMaximize?.();
+    }
+  };
+
   return (
     <div
-      className="flex items-center justify-between select-none"
+      className="flex items-center justify-between select-none app-drag"
+      onDoubleClick={handleBarDoubleClick}
       style={{
         height: 'var(--tabs-h)',
         background: 'var(--surface-chrome)',
         boxShadow: 'inset 0 -1px 0 var(--line-separator)',
         padding: '0 var(--panel-pad)',
-      }}
+        WebkitAppRegion: 'drag',
+      } as React.CSSProperties}
     >
-      {/* Left controls: Sidebar toggle & Draft tabs (DRAFT-01) */}
-      <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar">
+      {/* Left controls: Sidebar toggle & Version tabs */}
+      <div className="flex-1 min-w-0 h-full flex items-center space-x-2 overflow-x-auto no-scrollbar">
         {/* Left Sidebar Toggle Button */}
         <button
           type="button"
           onClick={onToggleSidebar}
           title={sidebarOpen ? 'Collapse Sidebar (Navigation & Settings)' : 'Expand Sidebar (Navigation & Settings)'}
           aria-label={sidebarOpen ? 'Collapse Left Sidebar' : 'Expand Left Sidebar'}
-          className="ds-icon-btn"
+          className="ds-icon-btn shrink-0 no-drag"
           style={sidebarOpen ? { background: 'var(--surface-control)', color: 'var(--text-primary)' } : undefined}
         >
           {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
         </button>
 
-        <div style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
+        <div className="shrink-0" style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
 
-        {/* Script Versions Label & Tabs (Stage 2) */}
-        <div className="flex items-center space-x-1">
-          <span
-            className="text-[11px] font-medium tracking-wide uppercase px-1 select-none"
-            style={{ color: 'var(--text-disabled)' }}
-            title="Script Versions"
-          >
-            Versions:
-          </span>
-          {drafts.map((draft) => {
-            const isActive = draft.id === activeDraftId;
-            return (
-              <div
-                key={draft.id}
-                onClick={() => onSelectDraft(draft.id)}
-                className="group flex items-center gap-1.5 cursor-pointer rounded transition-all"
-                style={{
-                  height: 'var(--h-md)',
-                  padding: '0 var(--space-2)',
-                  fontSize: 'var(--text-sm)',
-                  fontWeight: isActive ? 'var(--weight-medium)' : 'var(--weight-regular)',
-                  background: isActive ? 'var(--surface-control)' : 'transparent',
-                  color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
-                }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') onSelectDraft(draft.id);
-                }}
-              >
-                {draft.isMain ? (
-                  <Pencil size={11} style={{ color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)' }} />
-                ) : (
-                  <Layers size={11} style={{ color: 'var(--text-disabled)' }} />
-                )}
-                <span>{draft.name}</span>
-
-                {/* Close/Remove draft option for non-main drafts */}
-                {!draft.isMain && onDeleteDraft && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteDraft(draft.id);
-                    }}
-                    title={`Close and remove draft "${draft.name}"`}
-                    aria-label={`Close draft ${draft.name}`}
-                    className="ds-icon-btn ml-1 opacity-70 group-hover:opacity-100"
-                    style={{ width: '16px', height: '16px' }}
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-
-          {/* + Button to create a new draft (DRAFT-01) */}
-          <button
-            type="button"
-            onClick={onCreateDraft}
-            title="Create new draft (clones active draft)"
-            aria-label="Create new draft"
-            className="ds-icon-btn"
-          >
-            <Plus size={14} />
-          </button>
-        </div>
+        {/* Level 2: Version Tabs */}
+        <VersionTabs
+          projectId={projectId}
+          projectTitle={projectTitle}
+          drafts={drafts}
+          activeDraftId={activeDraftId}
+          onSelectDraft={onSelectDraft}
+          onCreateDraft={onCreateDraft}
+          onDeleteDraft={onDeleteDraft}
+        />
       </div>
 
-      {/* Right controls: Paper size, Zoom, Export */}
-      <div className="flex items-center space-x-2">
-        {/* Paper Size selector (PAGE-01, DEC-014) */}
-        <div className="ds-seg" role="radiogroup" aria-label="Paper format" style={{ width: '160px' }}>
-          <button
-            type="button"
-            onClick={() => onPaperSizeChange('a4')}
-            className="ds-seg__item"
-            role="radio"
-            aria-checked={paperSize === 'a4'}
-            title="Standard A4 (210 × 297 mm) format (Default)"
-          >
-            A4
-          </button>
-          <button
-            type="button"
-            onClick={() => onPaperSizeChange('letter')}
-            className="ds-seg__item"
-            role="radio"
-            aria-checked={paperSize === 'letter'}
-            title="Standard US Letter (8.5 × 11 in) format"
-          >
-            Letter
-          </button>
-        </div>
+      {/* Right controls: Title Page, Zoom, Export */}
+      <div className="shrink-0 flex items-center space-x-2 no-drag">
+        {/* Title Page Shortcut */}
+        <button
+          type="button"
+          onClick={onToggleTitlePage}
+          disabled={!isProjectActive || !onToggleTitlePage}
+          aria-label="Title Page"
+          aria-pressed={Boolean(isTitlePageExpanded && isProjectActive)}
+          title="Title Page"
+          className="ds-icon-btn shrink-0 no-drag"
+          style={
+            isTitlePageExpanded && isProjectActive
+              ? { background: 'var(--surface-selected)', color: 'var(--text-accent)' }
+              : undefined
+          }
+        >
+          <FileText size={16} strokeWidth={1.5} />
+        </button>
 
         {/* Zoom Selector */}
-        <select
+        <SelectDropdown
           value={zoom}
-          onChange={(e) => onZoomChange(Number(e.target.value))}
-          className="ds-select"
-          style={{ width: '76px' }}
+          onChange={onZoomChange}
+          options={[
+            { value: 75, label: '75%' },
+            { value: 100, label: '100%' },
+            { value: 125, label: '125%' },
+            { value: 150, label: '150%' },
+          ]}
+          ariaLabel="Document Zoom"
           title="Document Zoom"
-        >
-          <option value={75}>75%</option>
-          <option value={100}>100%</option>
-          <option value={125}>125%</option>
-          <option value={150}>150%</option>
-        </select>
+          align="right"
+          style={{ width: '76px' }}
+        />
 
         {/* Export Button (P0 EXPORT-01 trigger) */}
         <button

@@ -3,26 +3,36 @@
  * Adheres strictly to the Script Editor Design System (tokens.css, components.css, reference.html)
  */
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import {
   FolderOpen,
-  Search,
   Check,
   Loader2,
   AlertCircle,
-  FileSpreadsheet,
 } from 'lucide-react';
-import { SaveStatus, ProjectSource } from '../../types/screenplay';
+import { SaveStatus, ProjectSource, ProjectLanguage } from '../../types/screenplay';
 import { AkharStudioLogo } from './AkharStudioLogo';
 import { AccountEntryButton } from './AccountEntryButton';
 import { CloudSyncIndicator } from './CloudSyncIndicator';
+import { ProjectTabs, ProjectTabItem } from './ProjectTabs';
 
 interface HeaderRow1Props {
   title: string;
   onTitleChange: (newTitle: string) => void;
+  openProjects?: ProjectTabItem[];
+  activeProjectId?: string | null;
+  shortcutsDisabled?: boolean;
+  onNewTab?: () => void;
+  onSelectProjectTab?: (id: string) => void;
+  onCloseProjectTab?: (id: string) => void;
+  onCloseOtherProjectTabs?: (id: string) => void;
+  onCloseProjectTabsToRight?: (id: string) => void;
+  onReorderProjectTabs?: (ids: string[]) => void;
+  onShowProjectInProjects?: (id: string) => void;
   saveStatus: SaveStatus;
   autosaveEnabled?: boolean;
-  inputMode?: 'pa' | 'en';
+  inputMode?: 'pa' | 'hi' | 'en';
+  brandingLanguage?: ProjectLanguage;
   onToggleInputMode?: () => void;
   currentFilePath: string | null;
   projectSource?: ProjectSource;
@@ -42,16 +52,28 @@ interface HeaderRow1Props {
 
 export const HeaderRow1: React.FC<HeaderRow1Props> = ({
   title,
-  onTitleChange,
+  onTitleChange: _onTitleChange,
+  openProjects,
+  activeProjectId,
+  shortcutsDisabled = false,
+  onNewTab,
+  onSelectProjectTab,
+  onCloseProjectTab,
+  onCloseOtherProjectTabs,
+  onCloseProjectTabsToRight,
+  onReorderProjectTabs,
+  onShowProjectInProjects,
   saveStatus,
   autosaveEnabled = true,
+  inputMode,
+  brandingLanguage,
   currentFilePath,
   projectSource: _projectSource = 'database',
   onOpenLibrary,
-  onOpenSearch,
+  onOpenSearch: _onOpenSearch,
   onRetrySave,
   onOpenAccount,
-  onExpandTitlePage,
+  onExpandTitlePage: _onExpandTitlePage,
   onOpenDiagnostics: _onOpenDiagnostics = () => {},
   isDiagnosticsRecording: _isDiagnosticsRecording = false,
   onStartDiagnostics: _onStartDiagnostics = () => {},
@@ -59,34 +81,26 @@ export const HeaderRow1: React.FC<HeaderRow1Props> = ({
   onExportDiagnostics: _onExportDiagnostics = () => {},
   onClearOlderDiagnostics: _onClearOlderDiagnostics = () => {},
 }) => {
-  const [editingTitle, setEditingTitle] = useState(title);
   const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 
-  useEffect(() => {
-    setEditingTitle(title);
-  }, [title]);
-
-  const handleTitleBlur = () => {
-    const trimmed = editingTitle.trim();
-    if (trimmed && trimmed !== title) {
-      onTitleChange(trimmed);
-    } else {
-      setEditingTitle(title);
+  const handleHeaderDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '.no-drag, button, input, select, a, [role="tab"], [role="button"], .tb-ptab, .tb-pnew'
+      )
+    ) {
+      return;
     }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      (e.target as HTMLInputElement).blur();
-    } else if (e.key === 'Escape') {
-      setEditingTitle(title);
-      (e.target as HTMLInputElement).blur();
+    if (!isMac) {
+      void window.electronAPI?.toggleMaximize?.();
     }
   };
 
   return (
     <header
-      className="select-none app-drag flex items-center justify-between"
+      className="select-none app-drag flex items-center justify-between gap-2"
+      onDoubleClick={handleHeaderDoubleClick}
       style={{
         height: 'var(--panel-header-h)',
         background: 'var(--surface-chrome)',
@@ -95,65 +109,38 @@ export const HeaderRow1: React.FC<HeaderRow1Props> = ({
         WebkitAppRegion: 'drag',
       } as React.CSSProperties}
     >
-      {/* Left controls */}
-      <div className="flex items-center space-x-2 no-drag">
+      {/* Left controls: macOS traffic lights spacer, Brand Logo, Project Tabs */}
+      <div className="flex-1 min-w-0 h-full flex items-center space-x-2">
         {/* macOS Traffic Lights spacer */}
         {isMac && <div className="w-[72px] shrink-0 pointer-events-none" aria-hidden="true" />}
 
         {/* AkharStudio Brand Logo (Fixed width container prevents layout shifting on language swap) */}
-        <div className="w-[160px] shrink-0 flex items-center">
-          <AkharStudioLogo className="mr-1" />
-        </div>
-
-        <div style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
-
-        {/* Project Title Input with Expand Title Page shortcut */}
-        <div className="flex items-center no-drag">
-          <input
-            type="text"
-            value={editingTitle}
-            onChange={(e) => setEditingTitle(e.target.value)}
-            onBlur={handleTitleBlur}
-            onKeyDown={handleKeyDown}
-            title="Edit Project Title (Click to rename)"
-            aria-label="Project Title"
-            className="ds-input font-medium truncate no-drag"
-            style={{
-              height: 'var(--h-md)',
-              maxWidth: '220px',
-              padding: '0 var(--space-2)',
-              fontSize: 'var(--text-sm)',
-              background: 'transparent',
-            }}
+        <div className="w-[160px] shrink-0 flex items-center no-drag">
+          <AkharStudioLogo
+            className="mr-1"
+            language={brandingLanguage ?? (inputMode === 'hi' ? 'hi-Deva' : inputMode === 'en' ? 'en' : 'pa-Guru')}
           />
-          {onExpandTitlePage && (
-            <button
-              type="button"
-              onClick={onExpandTitlePage}
-              title="Expand Full Title Page (Movie graphic, credits & layout)"
-              aria-label="Expand Full Title Page"
-              className="ds-icon-btn ml-0.5"
-            >
-              <FileSpreadsheet size={13} />
-            </button>
-          )}
         </div>
 
-        <div style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
+        <div className="shrink-0" style={{ width: '1px', height: '16px', background: 'var(--line-separator)' }} />
 
-        {/* Search button */}
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          title="Find in Script (Cmd/Ctrl+F)"
-          className="ds-icon-btn no-drag"
-        >
-          <Search size={14} />
-        </button>
+        {/* Level 1: Project Tabs */}
+        <ProjectTabs
+          projects={openProjects ?? [{ id: 'default', title }]}
+          activeProjectId={activeProjectId === undefined ? 'default' : activeProjectId}
+          shortcutsDisabled={shortcutsDisabled}
+          onNew={onNewTab ?? onOpenLibrary}
+          onSelectProject={onSelectProjectTab ?? (() => {})}
+          onCloseProject={onCloseProjectTab ?? (() => {})}
+          onCloseOtherProjects={onCloseOtherProjectTabs ?? (() => {})}
+          onCloseProjectsToRight={onCloseProjectTabsToRight ?? (() => {})}
+          onReorderProjects={onReorderProjectTabs ?? (() => {})}
+          onShowInProjects={onShowProjectInProjects ?? (() => onOpenLibrary())}
+        />
       </div>
 
       {/* Far Right Area: Save Status & Projects Button */}
-      <div className="flex items-center space-x-2.5 no-drag">
+      <div className="shrink-0 flex items-center space-x-2.5 no-drag">
         {/* Optional standalone file path (Local database indicator removed in v1.6) */}
         {currentFilePath && (
           <>

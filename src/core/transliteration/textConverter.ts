@@ -8,6 +8,8 @@
 
 import { GurmukhiTransliterator } from './engine';
 import { defaultTransliterator } from './defaultEngine';
+import { HindiTransliterator } from '../hindi/transliterator';
+import { defaultHindiTransliterator } from '../hindi/defaultHindiEngine';
 
 export interface ConvertedToken {
   original: string;
@@ -167,6 +169,62 @@ export function convertRomanPunjabiToGurmukhi(
     if (isUncertain) {
       uncertainCount++;
     }
+
+    tokens.push({
+      original: raw,
+      converted: bestMatch,
+      suggestions: candidates.length > 0 ? candidates : [raw],
+      isUncertain,
+      isEnglish: false,
+      isPunctuationOrSpace: false,
+    });
+    convertedText += bestMatch;
+  }
+
+  return {
+    convertedText,
+    tokens,
+    uncertainCount,
+  };
+}
+
+/**
+ * Converts Roman Hindi text to Devanagari using HindiTransliterator while preserving
+ * existing Devanagari, Gurmukhi, whitespace, and punctuation.
+ */
+export function convertRomanHindiToDevanagari(
+  text: string,
+  hindiTransliterator: HindiTransliterator = defaultHindiTransliterator
+): ConversionResult {
+  if (!text) {
+    return { convertedText: '', tokens: [], uncertainCount: 0 };
+  }
+
+  const rawTokens = text.split(/([a-zA-Z]+(?:'[a-zA-Z]+)?)/);
+  const tokens: ConvertedToken[] = [];
+  let convertedText = '';
+  let uncertainCount = 0;
+
+  for (const raw of rawTokens) {
+    if (!raw) continue;
+    const isLatinWord = /^[a-zA-Z]+(?:'[a-zA-Z]+)?$/.test(raw);
+    if (!isLatinWord) {
+      tokens.push({
+        original: raw,
+        converted: raw,
+        suggestions: [raw],
+        isUncertain: false,
+        isEnglish: false,
+        isPunctuationOrSpace: true,
+      });
+      convertedText += raw;
+      continue;
+    }
+
+    const candidates = hindiTransliterator.suggest(raw.toLowerCase(), 5);
+    const bestMatch = candidates[0] || raw;
+    const isUncertain = candidates.length > 1;
+    if (isUncertain) uncertainCount++;
 
     tokens.push({
       original: raw,

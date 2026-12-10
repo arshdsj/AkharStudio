@@ -4,6 +4,10 @@
    Reuses existing design tokens (--dur-fast, --dur-base, --dur-exit, --ease).
    ========================================================================== */
 
+:root {
+  --dur-enter: var(--dur-slow);
+}
+
 /* Directional pop-in from edge (used by rail expand, palettes, chips) */
 @keyframes ds-pop-in {
   from {
@@ -84,6 +88,24 @@
   transition: opacity var(--dur-fast) var(--ease),
               color var(--dur-fast) var(--ease),
               background var(--dur-fast) var(--ease);
+}
+
+/* Logo language-switch transition (280ms, restrained opacity + slight vertical & scale settle) */
+@keyframes akhar-logo-swap {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.akhar-logo-prefix-enter {
+  display: inline-block;
+  animation: akhar-logo-swap 280ms var(--ease) both;
+  will-change: transform, opacity;
 }
 
 /* Reduced motion guarantee */

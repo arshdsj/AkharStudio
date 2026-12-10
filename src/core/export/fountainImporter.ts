@@ -3,7 +3,14 @@
  * Baseline: V9.1, EXPORT-02, TM-16, TM-14 (NFC Normalization)
  */
 
-import { ScreenplayBlock, ScreenplayBlockType, ScriptDraft, TitleMetadata } from '../../types/screenplay';
+import {
+  ProjectLanguage,
+  ScreenplayBlock,
+  ScreenplayBlockType,
+  ScriptDraft,
+  TitleMetadata,
+} from '../../types/screenplay';
+import { isValidProjectLanguage, normalizeProjectLanguage } from '../model/ProjectModel';
 
 const STANDARD_SCENE_PREFIXES = /^(INT\.|EXT\.|INT\.\/EXT\.|I\/E\.|EST\.)/i;
 const LATIN_UPPERCASE_ONLY = /^[A-Z0-9\s_'.\-(/)]+$/;
@@ -15,6 +22,7 @@ function generateBlockId(): string {
 export interface FountainImportResult {
   metadata: TitleMetadata;
   draft: ScriptDraft;
+  language?: ProjectLanguage;
 }
 
 /**
@@ -37,6 +45,7 @@ export function importFromFountain(fountainText: string): FountainImportResult {
   let bodyStartIndex = 0;
   let isParsingTitle = true;
   let currentKey = '';
+  let explicitLanguage: ProjectLanguage | undefined;
 
   // 2. Parse Title Page Metadata if present
   for (let i = 0; i < lines.length; i++) {
@@ -63,6 +72,11 @@ export function importFromFountain(fountainText: string): FountainImportResult {
         else if (key === 'credit' || key === 'based on') metadata.basedOn = value;
         else if (key === 'draft date' || key === 'rights') metadata.rights = value;
         else if (key === 'contact') metadata.contact = value;
+        else if (key === 'language') {
+          if (isValidProjectLanguage(value) || value === 'pa' || value === 'hi') {
+            explicitLanguage = normalizeProjectLanguage(value);
+          }
+        }
         continue;
       } else if (currentKey === 'contact' && line.startsWith('    ')) {
         // Multi-line contact info continuation
@@ -254,5 +268,9 @@ export function importFromFountain(fountainText: string): FountainImportResult {
     modifiedAt: now,
   };
 
-  return { metadata, draft };
+  return {
+    metadata,
+    draft,
+    ...(explicitLanguage ? { language: explicitLanguage } : {}),
+  };
 }

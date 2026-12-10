@@ -10,13 +10,12 @@ import {
   ContdSetting,
   HighlightCharactersSetting,
   SaveStatus,
+  ProjectLanguage,
 } from '../../types/screenplay';
 import {
-  Info,
   Languages,
   PanelLeftClose,
-  HelpCircle,
-  Activity,
+  Settings,
   ChevronLeft,
   ChevronDown,
   Users,
@@ -35,15 +34,17 @@ import {
   BookOpen,
   Check,
   AlertCircle,
-  User,
 } from 'lucide-react';
 import { ThemeMode } from '../utils/theme';
 import { PaginationEngineSetting } from '../utils/paginationSetting';
-import { useCloudAuth } from '../context/CloudAuthContext';
 import { CloudAuthState, CloudUser } from '../../types/electron';
 import { TransliteratedInput, TransliteratedInputHandle } from './TransliteratedInput';
 import { defaultTransliterator, globalCustomDict } from '../../core/transliteration/defaultEngine';
-import { CustomDictionary, CustomDictionaryEntry } from '../../core/transliteration/customDictionary';
+import {
+  CustomDictionary,
+  CustomDictionaryEntry,
+  CustomDictionaryLanguage,
+} from '../../core/transliteration/customDictionary';
 import {
   extractCharactersFromDraft,
   filterCharacters,
@@ -64,12 +65,15 @@ import {
   addInitialSceneToDraft,
 } from '../../core/model/sceneManager';
 import { convertRomanPunjabiToGurmukhi } from '../../core/transliteration/textConverter';
+import { useI18n } from '../context/I18nContext';
+import { SelectDropdown } from './SelectDropdown';
 
 interface LeftSidebarProps {
   isOpen: boolean;
   onClose: () => void;
-  inputMode: 'pa' | 'en';
+  inputMode: 'pa' | 'hi' | 'en';
   onToggleInputMode: () => void;
+  onInputModeChange?: (mode: 'pa' | 'hi' | 'en') => void;
   paperSize: PaperSize;
   onPaperSizeChange: (size: PaperSize) => void;
   contdSetting: ContdSetting;
@@ -87,6 +91,7 @@ interface LeftSidebarProps {
   onOpenAbout?: () => void;
   onOpenDiagnostics: () => void;
   onOpenLibrary: () => void;
+  onOpenSettings?: () => void;
   draft: ScriptDraft;
   onToggleKeyboard?: () => void;
   onSceneSwitch?: (sceneBlockId: string) => void;
@@ -111,6 +116,10 @@ interface LeftSidebarProps {
   authState?: CloudAuthState;
   user?: CloudUser | null;
   onOpenAccount?: (view?: 'sign_in' | 'register' | 'verify_otp' | 'account_details') => void;
+
+  // Phase 2B Default Writing Language for New Projects
+  defaultProjectLanguage?: ProjectLanguage;
+  onDefaultProjectLanguageChange?: (language: ProjectLanguage) => Promise<boolean | void> | void;
 }
 
 const DEFAULT_HIGHLIGHT_SETTING: HighlightCharactersSetting = {
@@ -132,49 +141,27 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onClose,
   inputMode,
   onToggleInputMode,
-  paperSize,
-  onPaperSizeChange,
+  onInputModeChange,
   contdSetting,
   onContdSettingChange,
-  showWordCount = true,
-  onToggleWordCount = () => {},
   autosaveEnabled = true,
-  onToggleAutosave = () => {},
   highlightCharactersSetting = DEFAULT_HIGHLIGHT_SETTING,
   onHighlightCharactersSettingChange = () => {},
   customDict = globalCustomDict,
   onOpenCustomDictionary = () => {},
   onOpenRomanConverter,
-  onOpenHelp,
-  onOpenAbout = () => {},
-  onOpenDiagnostics,
-  onOpenLibrary,
+  onOpenSettings,
   draft,
   onToggleKeyboard,
   onSceneSwitch,
-  theme = 'dark',
-  onThemeChange,
   activeBlockId,
   onUpdateDraft,
   projectTitle = 'Untitled Screenplay',
   saveStatus = 'clean',
   lastSavedAt,
-  onSaveNow = () => {},
-  onBackupNow = () => {},
-  onOpenExport = () => {},
-  projectCount = 1,
-  lastBackupDate,
-  authState: propAuthState,
-  user: propUser,
-  onOpenAccount,
 }) => {
-  const authContext = useCloudAuth();
-  const effectiveAuthState = propAuthState ?? authContext.authState;
-  const effectiveUser = propUser ?? authContext.user;
-  const handleOpenAccount = onOpenAccount ?? authContext.openAccountModal;
-  const handleRetry = authContext.retryConnection;
-  const handleLogout = authContext.logout;
-  const [activeTab, setActiveTab] = useState<'tools' | 'scenes' | 'settings'>('tools');
+  const { t } = useI18n();
+  const [activeTab, setActiveTab] = useState<'tools' | 'scenes'>('tools');
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
 
   // Search state
@@ -287,11 +274,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   }, [draft, highlightCharactersSetting.characterColors, pendingColors]);
 
   const filteredCharacters = useMemo(() => {
-    return filterCharacters(detectedCharacterItems, charSearchQuery);
+    return filterCharacters(
+      detectedCharacterItems,
+      charSearchQuery,
+      inputMode === 'hi' ? 'hi-Deva' : inputMode === 'en' ? 'en' : 'pa-Guru'
+    );
   }, [detectedCharacterItems, charSearchQuery]);
 
-  // Custom Dictionary subview state (Phase 3)
-  const [dictEntries, setDictEntries] = useState<CustomDictionaryEntry[]>(() => customDict.getAllEntries());
+  // Custom Dictionary subview state (Phase 3 + Language Isolation)
+  const activeDictLanguage: CustomDictionaryLanguage =
+    inputMode === 'hi' ? 'hi-Deva' : 'pa-Guru';
+  const [dictEntries, setDictEntries] = useState<CustomDictionaryEntry[]>(() =>
+    customDict.getAllEntries(activeDictLanguage)
+  );
   const [dictSearchQuery, setDictSearchQuery] = useState<string>('');
   const [dictSortOrder, setDictSortOrder] = useState<'az' | 'za' | 'recent'>('az');
   const [addRoman, setAddRoman] = useState<string>('');
@@ -307,8 +302,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   } | null>(null);
 
   const refreshDictEntries = useCallback(() => {
-    setDictEntries(customDict.getAllEntries());
-  }, [customDict]);
+    setDictEntries(customDict.getAllEntries(activeDictLanguage));
+  }, [customDict, activeDictLanguage]);
 
   useEffect(() => {
     refreshDictEntries();
@@ -322,7 +317,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     setAddRoman(val);
     const trimmed = val.trim();
     if (trimmed) {
-      const conflict = customDict.findConflict(trimmed);
+      const conflict = customDict.findConflict(trimmed, undefined, activeDictLanguage);
       setAddConflict(conflict);
     } else {
       setAddConflict(null);
@@ -336,7 +331,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     if (!normRoman || !normGurmukhi || addConflict) return;
 
     try {
-      customDict.addEntry(normGurmukhi, [normRoman]);
+      customDict.addEntry(normGurmukhi, [normRoman], undefined, false, activeDictLanguage);
       refreshDictEntries();
       setAddRoman('');
       setAddGurmukhi('');
@@ -379,7 +374,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     setEditRoman(val);
     const trimmed = val.trim();
     if (trimmed) {
-      const conflict = customDict.findConflict(trimmed, currentEntryId);
+      const conflict = customDict.findConflict(trimmed, currentEntryId, activeDictLanguage);
       setEditConflict(conflict);
     } else {
       setEditConflict(null);
@@ -861,7 +856,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </button>
             </header>
 
-            {/* Three balanced navigation tabs: Scenes, Tools, and Dedicated Settings */}
+            {/* Two balanced navigation tabs: Scenes and Tools */}
             <div className="ds-tabs" role="tablist">
               <button
                 type="button"
@@ -873,7 +868,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   setToolsView('main');
                 }}
               >
-                <span>Scenes</span>
+                <span>{t('sidebar.tab.scenes')}</span>
                 <span className="ds-tab__count">{scenes.length}</span>
               </button>
               <button
@@ -883,19 +878,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 aria-selected={activeTab === 'tools'}
                 onClick={() => setActiveTab('tools')}
               >
-                <span>Tools</span>
-              </button>
-              <button
-                type="button"
-                className="ds-tab"
-                role="tab"
-                aria-selected={activeTab === 'settings'}
-                onClick={() => {
-                  setActiveTab('settings');
-                  setToolsView('main');
-                }}
-              >
-                <span>Settings</span>
+                <span>{t('sidebar.tab.tools')}</span>
               </button>
             </div>
           </>
@@ -1668,9 +1651,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     <TransliteratedInput
                       value={addGurmukhi}
                       onChange={setAddGurmukhi}
-                      placeholder="ਗੁਰਮੁਖੀ"
-                      ariaLabel="Gurmukhi word"
-                      inputMode={inputMode}
+                      placeholder={activeDictLanguage === 'hi-Deva' ? 'देवनागरी' : 'ਗੁਰਮੁਖੀ'}
+                      ariaLabel={activeDictLanguage === 'hi-Deva' ? 'Devanagari word' : 'Gurmukhi word'}
+                      inputMode={activeDictLanguage === 'hi-Deva' ? 'hi' : 'pa'}
                       transliterator={defaultTransliterator}
                       className="ds-input font-mono text-xs flex-1"
                       containerClassName="flex-1 min-w-0"
@@ -1861,7 +1844,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                                   value={editGurmukhi}
                                   onChange={setEditGurmukhi}
                                   ariaLabel="Edit Gurmukhi word"
-                                  inputMode={inputMode}
+                                  inputMode={activeDictLanguage === 'hi-Deva' ? 'hi' : 'pa'}
                                   transliterator={defaultTransliterator}
                                   className="ds-input font-mono text-xs flex-1"
                                   containerClassName="flex-1 min-w-0"
@@ -1991,18 +1974,31 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <>
               {/* Language Input Section */}
               <section className="ds-section">
-                <h3 className="ds-section__title">Language</h3>
-                <div className="ds-seg" role="radiogroup" aria-label="Language">
+                <h3 className="ds-section__title">{t('tools.language.title')}</h3>
+                <div className="ds-seg" role="radiogroup" aria-label={t('tools.language.title')}>
                   <button
                     type="button"
                     className="ds-seg__item gurmukhi"
                     role="radio"
                     aria-checked={inputMode === 'pa'}
                     onClick={() => {
-                      if (inputMode !== 'pa') onToggleInputMode();
+                      if (onInputModeChange) onInputModeChange('pa');
+                      else if (inputMode !== 'pa') onToggleInputMode();
                     }}
                   >
-                    ਪੰਜਾਬੀ
+                    {t('tools.language.punjabi')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ds-seg__item devanagari"
+                    role="radio"
+                    aria-checked={inputMode === 'hi'}
+                    onClick={() => {
+                      if (onInputModeChange) onInputModeChange('hi');
+                      else if (inputMode !== 'hi') onToggleInputMode();
+                    }}
+                  >
+                    {t('tools.language.hindi')}
                   </button>
                   <button
                     type="button"
@@ -2010,45 +2006,52 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     role="radio"
                     aria-checked={inputMode === 'en'}
                     onClick={() => {
-                      if (inputMode !== 'en') onToggleInputMode();
+                      if (onInputModeChange) onInputModeChange('en');
+                      else if (inputMode !== 'en') onToggleInputMode();
                     }}
                   >
-                    English
+                    {t('tools.language.english')}
                   </button>
                 </div>
-                <p className="ds-help">Phonetic transliteration: type in Roman letters, get Gurmukhi.</p>
+                <p className="ds-help">
+                  {inputMode === 'hi'
+                    ? t('tools.language.help.hi')
+                    : inputMode === 'en'
+                    ? t('tools.language.help.en')
+                    : t('tools.language.help.pa')}
+                </p>
               </section>
 
               {/* Dialogue Formatting Controls */}
               <section className="ds-section">
-                <h3 className="ds-section__title">Formatting</h3>
+                <h3 className="ds-section__title">{t('tools.formatting.title')}</h3>
                 <div className="ds-field">
-                  <span className="ds-label">Dialogue split markers</span>
-                  <select
+                  <span className="ds-label" id="tools-contd-label">{t('tools.formatting.contd')}</span>
+                  <SelectDropdown<ContdSetting>
                     value={contdSetting}
-                    onChange={(e) => onContdSettingChange(e.target.value as ContdSetting)}
-                    className="ds-select"
-                    aria-label="Dialogue split markers"
-                  >
-                    <option value="none">None (clean split, default)</option>
-                    <option value="more_only">More only ((MORE) at bottom)</option>
-                    <option value="contd_only">Cont&apos;d only ((CONT&apos;D) at top)</option>
-                    <option value="both">Both ((MORE) and (CONT&apos;D))</option>
-                    <option value="reprint_name">Reprint speaker name (without (CONT&apos;D))</option>
-                  </select>
+                    onChange={onContdSettingChange}
+                    ariaLabel={t('tools.formatting.contd')}
+                    options={[
+                      { value: 'none', label: t('tools.formatting.contd.none') },
+                      { value: 'more_only', label: t('tools.formatting.contd.more_only') },
+                      { value: 'contd_only', label: t('tools.formatting.contd.contd_only') },
+                      { value: 'both', label: t('tools.formatting.contd.both') },
+                      { value: 'reprint_name', label: t('tools.formatting.contd.reprint_name') },
+                    ]}
+                  />
                 </div>
               </section>
 
               {/* Characters Section */}
               <section className="ds-section">
-                <h3 className="ds-section__title">Characters</h3>
+                <h3 className="ds-section__title">{t('tools.characters.title')}</h3>
                 <div className="ds-switch-row ds-switch-row--described">
                   <div className="ds-switch-row__text">
                     <label className="ds-label" htmlFor="panel-hl-switch">
-                      Highlight characters
+                      {t('tools.characters.highlight')}
                     </label>
                     <p className="ds-help" id="panel-hl-desc">
-                      Colour the dialogue of chosen characters.
+                      {t('tools.characters.highlightDesc')}
                     </p>
                   </div>
                   <input
@@ -2079,7 +2082,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     aria-label="Choose characters"
                   >
                     <Users size={16} strokeWidth={1.5} className="ds-row__icon" />
-                    <span className="ds-row__label">Choose characters</span>
+                    <span className="ds-row__label">{t('tools.characters.choose')}</span>
                     {highlightCharactersSetting.selectedCharacters &&
                       highlightCharactersSetting.selectedCharacters.length > 0 && (
                         <span className="ds-row__meta">
@@ -2093,7 +2096,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
               {/* Writing Tools */}
               <section className="ds-section">
-                <h3 className="ds-section__title">Writing tools</h3>
+                <h3 className="ds-section__title">{t('tools.writing.title')}</h3>
                 <div className="ds-list">
                   {onOpenRomanConverter && (
                     <button
@@ -2105,7 +2108,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       className="ds-row"
                     >
                       <Languages size={16} strokeWidth={1.5} className="ds-row__icon" />
-                      <span className="ds-row__label">Roman Punjabi to Gurmukhi</span>
+                      <span className="ds-row__label">
+                        {inputMode === 'hi'
+                          ? t('tools.writing.romanToDevanagari')
+                          : t('tools.writing.romanToGurmukhi')}
+                      </span>
                       <svg className="ds-row__chevron"><use href="#i-chevron" /></svg>
                     </button>
                   )}
@@ -2118,7 +2125,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     className="ds-row"
                   >
                     <svg className="ds-row__icon"><use href="#i-book" /></svg>
-                    <span className="ds-row__label">Custom dictionary</span>
+                    <span className="ds-row__label">{t('tools.writing.customDict')}</span>
                     {dictEntries.length > 0 && (
                       <span className="ds-tab__count mr-1" style={{ fontSize: '10px' }}>
                         {dictEntries.length}
@@ -2129,7 +2136,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   {onToggleKeyboard && (
                     <button type="button" onClick={onToggleKeyboard} className="ds-row">
                       <svg className="ds-row__icon"><use href="#i-keyboard" /></svg>
-                      <span className="ds-row__label">On-screen Gurmukhi keyboard</span>
+                      <span className="ds-row__label">{t('tools.writing.keyboard')}</span>
                       <svg className="ds-row__chevron"><use href="#i-chevron" /></svg>
                     </button>
                   )}
@@ -2139,446 +2146,28 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           )}
         </div>
 
-        {/* 3. Dedicated Settings Tab Body (Phase 4 Redesign) */}
+
+        {/* Bottom Settings Entry */}
         <div
-          className="ds-panel__body flex-1 overflow-y-auto flex flex-col"
-          id="tab-settings"
-          hidden={activeTab !== 'settings'}
-          style={{ scrollbarWidth: 'none' }}
-        >
-          {/* Section 0: ACCOUNT & CLOUD */}
-          <section className="ds-section" aria-labelledby="heading-account">
-            <h3 id="heading-account" className="ds-section__title">
-              Account &amp; cloud
-            </h3>
-            <div className="ds-account">
-              <div className="ds-account__who">
-                <span className="ds-account__name">
-                  {effectiveAuthState === 'authenticated' && effectiveUser
-                    ? effectiveUser.name || effectiveUser.email
-                    : effectiveAuthState === 'restoring'
-                    ? 'Connecting to Cloud…'
-                    : effectiveAuthState === 'auth_unverified'
-                    ? 'Session unverified'
-                    : effectiveAuthState === 'offline_unverified'
-                    ? 'Cloud offline'
-                    : effectiveAuthState === 'session_invalid'
-                    ? 'Session expired'
-                    : 'Not signed in'}
-                </span>
-                <p className="ds-help">
-                  {effectiveAuthState === 'authenticated' && effectiveUser
-                    ? `${effectiveUser.email} · ${effectiveUser.emailVerification ? 'Verified' : 'Unverified'}`
-                    : effectiveAuthState === 'offline_unverified'
-                    ? 'Saved credentials preserved on disk.'
-                    : effectiveAuthState === 'auth_unverified'
-                    ? 'Session verification required.'
-                    : 'Sign in to back up scripts and sync them across devices.'}
-                </p>
-              </div>
-              <div className="ds-btn-pair">
-                {effectiveAuthState === 'authenticated' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAccount('account_details')}
-                      className="ds-btn ds-btn--primary"
-                    >
-                      Account details
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleLogout}
-                      className="ds-btn"
-                    >
-                      Sign out
-                    </button>
-                  </>
-                ) : effectiveAuthState === 'auth_unverified' || effectiveAuthState === 'offline_unverified' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleRetry}
-                      className="ds-btn ds-btn--primary"
-                    >
-                      Reconnect
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAccount('sign_in')}
-                      className="ds-btn"
-                    >
-                      Sign in
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAccount('sign_in')}
-                      className="ds-btn ds-btn--primary"
-                    >
-                      Sign in
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAccount('register')}
-                      className="ds-btn"
-                    >
-                      Register
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* Section 1: APPEARANCE */}
-          <section className="ds-section" aria-labelledby="heading-appearance">
-            <h3 id="heading-appearance" className="ds-section__title">
-              Appearance
-            </h3>
-            <div
-              className="ds-themes"
-              role="radiogroup"
-              aria-label="Appearance"
-              data-theme-control
-              onKeyDown={(e) => {
-                const order: ThemeMode[] = ['dark', 'darker', 'light'];
-                const curIdx = order.indexOf(theme);
-                let nextIdx = -1;
-                if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (curIdx + 1) % order.length;
-                else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (curIdx + order.length - 1) % order.length;
-                else if (e.key === 'Home') nextIdx = 0;
-                else if (e.key === 'End') nextIdx = order.length - 1;
-                if (nextIdx >= 0) {
-                  e.preventDefault();
-                  const nextTheme = order[nextIdx];
-                  onThemeChange?.(nextTheme);
-                  const btn = e.currentTarget.querySelector<HTMLButtonElement>(`[data-theme-value="${nextTheme}"]`);
-                  btn?.focus();
-                }
-              }}
-            >
-              <button
-                type="button"
-                className="ds-theme"
-                role="radio"
-                aria-checked={theme === 'dark'}
-                tabIndex={theme === 'dark' ? 0 : -1}
-                onClick={() => onThemeChange?.('dark')}
-                data-theme-value="dark"
-              >
-                <span className="ds-theme__thumb" aria-hidden="true">
-                  <i />
-                  <span className="ds-theme__page" />
-                </span>
-                Dark
-              </button>
-              <button
-                type="button"
-                className="ds-theme"
-                role="radio"
-                aria-checked={theme === 'darker'}
-                tabIndex={theme === 'darker' ? 0 : -1}
-                onClick={() => onThemeChange?.('darker')}
-                data-theme-value="darker"
-              >
-                <span className="ds-theme__thumb" aria-hidden="true">
-                  <i />
-                  <span className="ds-theme__page" />
-                </span>
-                Darker
-              </button>
-              <button
-                type="button"
-                className="ds-theme"
-                role="radio"
-                aria-checked={theme === 'light'}
-                tabIndex={theme === 'light' ? 0 : -1}
-                onClick={() => onThemeChange?.('light')}
-                data-theme-value="light"
-              >
-                <span className="ds-theme__thumb" aria-hidden="true">
-                  <i />
-                  <span className="ds-theme__page" />
-                </span>
-                Light
-              </button>
-            </div>
-            <p className="ds-help">
-              {theme === 'darker'
-                ? 'Dark, with deeper blacks. Easier in a dim room.'
-                : theme === 'light'
-                ? 'A white page with black text, for daylight.'
-                : 'The default studio look.'}
-            </p>
-          </section>
-
-          {/* Section 2: PAPER FORMAT */}
-          <section className="ds-section" aria-labelledby="heading-paper-format">
-            <h3 id="heading-paper-format" className="ds-section__title">
-              Paper format
-            </h3>
-            <div
-              className="ds-choices"
-              role="radiogroup"
-              aria-label="Paper format"
-              onKeyDown={(e) => {
-                const order: PaperSize[] = ['a4', 'letter'];
-                const curIdx = order.indexOf(paperSize);
-                let nextIdx = -1;
-                if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (curIdx + 1) % order.length;
-                else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (curIdx + order.length - 1) % order.length;
-                else if (e.key === 'Home') nextIdx = 0;
-                else if (e.key === 'End') nextIdx = order.length - 1;
-                if (nextIdx >= 0) {
-                  e.preventDefault();
-                  const nextPaper = order[nextIdx];
-                  onPaperSizeChange(nextPaper);
-                  const btn = e.currentTarget.querySelector<HTMLButtonElement>(`[data-paper="${nextPaper}"]`);
-                  btn?.focus();
-                }
-              }}
-            >
-              <button
-                type="button"
-                className="ds-choice"
-                role="radio"
-                aria-label="A4, 210 × 297 mm"
-                aria-checked={paperSize === 'a4'}
-                tabIndex={paperSize === 'a4' ? 0 : -1}
-                data-paper="a4"
-                onClick={() => onPaperSizeChange('a4')}
-              >
-                <span className="ds-choice__name">A4</span>
-                <span className="ds-choice__meta">210 × 297 mm</span>
-              </button>
-              <button
-                type="button"
-                className="ds-choice"
-                role="radio"
-                aria-label="US Letter, 8.5 × 11 in"
-                aria-checked={paperSize === 'letter'}
-                tabIndex={paperSize === 'letter' ? 0 : -1}
-                data-paper="letter"
-                onClick={() => onPaperSizeChange('letter')}
-              >
-                <span className="ds-choice__name">US Letter</span>
-                <span className="ds-choice__meta">8.5 × 11 in</span>
-              </button>
-            </div>
-            <p className="ds-help">
-              {paperSize === 'letter'
-                ? 'US Letter is the standard for American productions. Changing size re-flows pagination, so page numbers may shift.'
-                : 'A4 is the default. Changing size re-flows pagination, so page numbers may shift.'}
-            </p>
-          </section>
-
-          {/* Section 3: EDITOR */}
-          <section className="ds-section" aria-labelledby="heading-editor">
-            <h3 id="heading-editor" className="ds-section__title">
-              Editor
-            </h3>
-            <div className="ds-switch-row ds-switch-row--described">
-              <div
-                className="ds-switch-row__text"
-                onClick={(e) => {
-                  if ((e.target as HTMLElement).closest('label, a, button')) return;
-                  onToggleWordCount(!showWordCount);
-                }}
-              >
-                <label className="ds-label" htmlFor="panel-wc-switch">
-                  Show word count
-                </label>
-                <p className="ds-help" id="panel-wc-desc">
-                  In the bottom-right status bar.
-                </p>
-              </div>
-              <input
-                className="ds-switch"
-                id="panel-wc-switch"
-                type="checkbox"
-                role="switch"
-                aria-label="Show word count"
-                aria-describedby="panel-wc-desc"
-                checked={showWordCount}
-                onChange={(e) => onToggleWordCount(e.target.checked)}
-              />
-            </div>
-          </section>
-
-          {/* Section 4: SAVING */}
-          <section className="ds-section" aria-labelledby="heading-saving">
-            <h3 id="heading-saving" className="ds-section__title">
-              Saving
-            </h3>
-            <div className="ds-switch-row ds-switch-row--described">
-              <div
-                className="ds-switch-row__text"
-                onClick={(e) => {
-                  if ((e.target as HTMLElement).closest('label, a, button')) return;
-                  onToggleAutosave(!autosaveEnabled);
-                }}
-              >
-                <label className="ds-label" htmlFor="panel-as-switch">
-                  Autosave
-                </label>
-                <p className="ds-help" id="panel-as-desc">
-                  Saves as you write, locally.
-                </p>
-              </div>
-              <input
-                className="ds-switch"
-                id="panel-as-switch"
-                type="checkbox"
-                role="switch"
-                aria-label="Autosave"
-                aria-describedby="panel-as-desc"
-                checked={autosaveEnabled}
-                onChange={(e) => onToggleAutosave(e.target.checked)}
-              />
-            </div>
-            {autosaveEnabled ? (
-              <p className="ds-status" role="status">
-                <span className="ds-status__ok">Saved</span> {formatLastSavedTime(lastSavedAt)} · stored locally
-              </p>
-            ) : (
-              <p className="ds-status" role="status">
-                <span style={{ color: 'var(--text-danger)', fontWeight: 'var(--weight-medium)' }}>
-                  Changes aren&apos;t being saved
-                </span>
-                {' · '}
-                <button
-                  type="button"
-                  onClick={onSaveNow}
-                  className="au-link"
-                  style={{ fontSize: 'inherit' }}
-                >
-                  Save now
-                </button>
-              </p>
-            )}
-          </section>
-
-          {/* Section 5: PROJECT LIBRARY & BACKUPS */}
-          <section className="ds-section" aria-labelledby="heading-library">
-            <h3 id="heading-library" className="ds-section__title">
-              Project library &amp; backups
-            </h3>
-            <div className="ds-list">
-              <button
-                type="button"
-                onClick={onOpenLibrary}
-                aria-label="Project Library & Backups"
-                className="ds-row ds-row--two-line"
-              >
-                <svg className="ds-row__icon" aria-hidden="true"><use href="#i-folder" /></svg>
-                <span className="ds-row__label">
-                  <span>Library &amp; backups</span>
-                  <span className="ds-row__sub">
-                    {projectCount} {projectCount === 1 ? 'screenplay' : 'screenplays'} · backup{' '}
-                    {lastBackupDate || 'recent'}
-                  </span>
-                </span>
-                <svg className="ds-row__chevron"><use href="#i-chevron" /></svg>
-              </button>
-            </div>
-            <div className="ds-btn-pair">
-              <button
-                type="button"
-                onClick={onBackupNow}
-                className="ds-btn"
-                title="Export full database backup (.akharbackup)"
-              >
-                Back up now
-              </button>
-              <button
-                type="button"
-                onClick={onOpenExport}
-                className="ds-btn"
-                title="Open screenplay export options (PDF, Text, Fountain)"
-              >
-                Export…
-              </button>
-            </div>
-          </section>
-        </div>
-
-        {/* 4. Bottom Collapsible Navigation Section (Requirement 6) */}
-        <div
-          className="ds-panel__bottom shrink-0 flex items-center gap-1.5 p-2 border-t select-none"
+          className="ds-panel__bottom shrink-0 p-2 border-t select-none"
           style={{
-            borderColor: 'var(--line-separator)',
-            background: 'var(--surface-panel)',
+            borderColor: "var(--line-separator)",
+            background: "var(--surface-panel)",
           }}
           role="navigation"
-          aria-label="Help and Studio info"
+          aria-label="Settings"
         >
-          {/* Keyboard Shortcuts & Help */}
           <button
             type="button"
-            onClick={onOpenHelp}
-            className="sidebar-bottom-item"
-            aria-label="Keyboard Shortcuts & Help"
-            title="Keyboard Shortcuts & Help"
+            onClick={() => {
+              onOpenSettings?.();
+            }}
+            className="sidebar-settings-entry"
+            aria-label="Settings"
+            data-testid="sidebar-settings-entry"
           >
-            <span className="sidebar-bottom-item__icon">
-              <HelpCircle size={15} />
-            </span>
-            <span className="sidebar-bottom-item__label">
-              Keyboard Shortcuts &amp; Help
-            </span>
-          </button>
-
-          {/* About Akhar Studio */}
-          <button
-            type="button"
-            onClick={onOpenAbout}
-            className="sidebar-bottom-item"
-            aria-label="About Akhar Studio"
-            title="About Akhar Studio"
-          >
-            <span className="sidebar-bottom-item__icon">
-              <Info size={15} />
-            </span>
-            <span className="sidebar-bottom-item__label">
-              About Akhar Studio
-            </span>
-          </button>
-
-          {/* Account & Cloud */}
-          <button
-            type="button"
-            onClick={() => handleOpenAccount(effectiveAuthState === 'authenticated' ? 'account_details' : 'sign_in')}
-            className="sidebar-bottom-item"
-            aria-label="Account & Cloud"
-            title="Account & Cloud"
-          >
-            <span className="sidebar-bottom-item__icon">
-              <User size={15} />
-            </span>
-            <span className="sidebar-bottom-item__label">
-              {effectiveAuthState === 'authenticated' && effectiveUser
-                ? effectiveUser.name || effectiveUser.email
-                : 'Account'}
-            </span>
-          </button>
-
-          {/* Diagnostics Console */}
-          <button
-            type="button"
-            onClick={onOpenDiagnostics}
-            className="sidebar-bottom-item"
-            aria-label="Diagnostics Console"
-            title="Diagnostics Console"
-          >
-            <span className="sidebar-bottom-item__icon">
-              <Activity size={15} />
-            </span>
-            <span className="sidebar-bottom-item__label">
-              Diagnostics Console
-            </span>
+            <Settings size={16} aria-hidden="true" />
+            <span>Settings</span>
           </button>
         </div>
 

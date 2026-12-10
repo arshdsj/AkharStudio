@@ -116,10 +116,10 @@
   --dialog-width: 480px;
   --dialog-header-h: 48px;
 
-  /* Type — system UI stack (San Francisco / Segoe UI), Gurmukhi falls back to Noto */
+  /* Type — system UI stack (San Francisco / Segoe UI), Gurmukhi & Devanagari fall back to Noto */
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
-             "Segoe UI", "Noto Sans Gurmukhi", system-ui, sans-serif;
-  --font-script: "Courier Prime", "Courier New", "Noto Sans Gurmukhi", monospace;
+             "Segoe UI", "Noto Sans Gurmukhi", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-script: "Courier Prime", "Courier New", "Noto Sans Gurmukhi", "Noto Sans Devanagari", monospace;
 
   --text-xs: 11px;   /* meta, counts */
   --text-sm: 12px;   /* DEFAULT body, controls, labels */
@@ -140,8 +140,9 @@
   --dur-slow: 220ms;   /* dialog, panel collapse */
 }
 
-/* Gurmukhi glyphs are visually smaller than Latin at equal size. */
+/* Gurmukhi & Devanagari glyphs are visually smaller than Latin at equal size. */
 :lang(pa), .gurmukhi { font-size: 1.08em; line-height: 1.6; }
+:lang(hi), .devanagari { font-size: 1.04em; line-height: 1.6; }
 
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-fast: 0ms; --dur-base: 0ms; --dur-exit: 0ms; --dur-slow: 0ms; }

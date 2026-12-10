@@ -38,14 +38,17 @@ import {
   LINE_PITCH_PX,
   FONT_SIZE_PX,
 } from '../layout/screenplayGeometry';
+import { resolveTitlePageModel } from './titlePageLayout';
 
 export interface PdfExportOptions {
   paperSize: PaperSize;
   includeTitlePage: boolean;
   courierFontBase64?: string;
   gurmukhiFontBase64?: string;
+  devanagariFontBase64?: string;
   highlightCharacters?: HighlightCharactersSetting;
   preserveCharacterHighlights?: boolean;
+  /** @deprecated Unified pagination is now the sole PDF export path; kept for backwards type compatibility. */
   useUnifiedPagination?: boolean;
   paginationResult?: PaginationResult;
   contdSetting?: ContdSetting;
@@ -54,6 +57,8 @@ export interface PdfExportOptions {
   paginationEngine?: IPaginationEngine;
   allowHeadlessFallback?: boolean;
   linePitchPx?: number;
+  /** Optional ProjectLanguage for language-aware footer branding. */
+  language?: import('../../types/screenplay').ProjectLanguage;
 }
 
 export interface PageGeometry {
@@ -99,18 +104,15 @@ export function getPageGeometry(paperSize: PaperSize): PageGeometry {
 
 /**
  * Generates clean, self-contained HTML for PDF rendering via Chromium printToPDF.
- * Embeds Noto Sans Gurmukhi and Courier Prime fonts for 100% offline certified rendering.
- * Supports legacy flow (default) and unified pagination flow (useUnifiedPagination: true).
+ * Embeds Courier Prime, Noto Sans Gurmukhi, and Noto Sans Devanagari fonts for 100% offline certified rendering.
+ * Always uses the unified pagination flow (single path).
  */
 export function generateScreenplayHtml(
   draft: ScriptDraft,
   metadata: Partial<TitleMetadata>,
   options: PdfExportOptions
 ): string {
-  return generateUnifiedScreenplayPdfHtml(draft, metadata, {
-    ...options,
-    useUnifiedPagination: true,
-  });
+  return generateUnifiedScreenplayPdfHtml(draft, metadata, options);
 }
 
 function escapeHtml(text: string): string {
@@ -226,21 +228,31 @@ export function generateUnifiedScreenplayPdfHtml(
       }`
     : '';
 
-  // 1. Title Page HTML
+  const devanagariFontFace = options.devanagariFontBase64
+    ? `@font-face {
+        font-family: 'Noto Sans Devanagari';
+        src: url(data:font/truetype;charset=utf-8;base64,${options.devanagariFontBase64}) format('truetype');
+        font-weight: 100 900;
+        font-style: normal;
+      }`
+    : '';
+
+  // 1. Title Page HTML (using shared TitlePageModel)
+  const titleModel = resolveTitlePageModel(metadata, { paperSize: options.paperSize });
   const titlePageHtml = options.includeTitlePage
     ? `
     <div class="page-sheet title-page" id="title-page">
       <div class="title-top-space"></div>
       <div class="title-center-block">
-        ${metadata.titleImageUrl ? `<div class="title-artwork-container"><img src="${metadata.titleImageUrl}" class="title-artwork" alt="Script Title Artwork" /></div>` : ''}
-        <h1 class="title-text">${escapeHtml(metadata.title || 'UNTITLED')}</h1>
-        <p class="title-written-by">${metadata.basedOn ? escapeHtml(metadata.basedOn) : 'ਵੱਲੋਂ / by'}</p>
-        <p class="title-author">${escapeHtml(metadata.author || '')}</p>
+        ${titleModel.titleImageUrl ? `<div class="title-artwork-container"><img src="${escapeHtml(titleModel.titleImageUrl)}" class="title-artwork" alt="Script Title Artwork" /></div>` : ''}
+        <h1 class="title-text">${escapeHtml(titleModel.title)}</h1>
+        <p class="title-written-by">${escapeHtml(titleModel.creditLine)}</p>
+        <p class="title-author">${escapeHtml(titleModel.author)}</p>
       </div>
       <div class="title-bottom-block">
         <div class="title-meta-left">
-          ${metadata.rights ? `<p>${escapeHtml(metadata.rights)}</p>` : ''}
-          ${metadata.contact ? `<p class="contact-text">${escapeHtml(metadata.contact)}</p>` : ''}
+          ${titleModel.rights ? `<p>${escapeHtml(titleModel.rights)}</p>` : ''}
+          ${titleModel.contact ? `<p class="contact-text">${escapeHtml(titleModel.contact)}</p>` : ''}
         </div>
       </div>
     </div>
@@ -439,6 +451,7 @@ export function generateUnifiedScreenplayPdfHtml(
   <style>
     ${courierFontFace}
     ${gurmukhiFontFace}
+    ${devanagariFontFace}
 
     @page {
       size: ${geometry.width} ${geometry.height};
@@ -516,7 +529,7 @@ export function generateUnifiedScreenplayPdfHtml(
     }
 
     .title-top-space {
-      height: ${metadata.titleImageUrl ? '1.5in' : '2.5in'};
+      height: ${titleModel.topSpacerIn}in;
     }
 
     .title-center-block {
@@ -529,8 +542,8 @@ export function generateUnifiedScreenplayPdfHtml(
     }
 
     .title-artwork {
-      max-width: 5.5in;
-      max-height: 2.5in;
+      max-width: ${titleModel.imageMaxWidthIn}in;
+      max-height: ${titleModel.imageMaxHeightIn}in;
       object-fit: contain;
       display: inline-block;
     }
@@ -793,6 +806,15 @@ export function generateCharacterSheetHtml(
       }`
     : '';
 
+  const devanagariFontFace = options.devanagariFontBase64
+    ? `@font-face {
+        font-family: 'Noto Sans Devanagari';
+        src: url(data:font/truetype;charset=utf-8;base64,${options.devanagariFontBase64}) format('truetype');
+        font-weight: 100 900;
+        font-style: normal;
+      }`
+    : '';
+
   const rowsHtml = characters.length === 0
     ? `<tr><td colspan="5" class="empty-state">No character cues detected in this screenplay.</td></tr>`
     : characters
@@ -815,13 +837,14 @@ export function generateCharacterSheetHtml(
   <style>
     ${courierFontFace}
     ${gurmukhiFontFace}
+    ${devanagariFontFace}
 
     @page {
       size: ${geometry.width} ${geometry.height};
       margin: 1.0in 1.0in 1.0in 1.0in;
       @top-right {
         content: counter(page);
-        font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+        font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
         font-size: 10pt;
       }
     }
@@ -833,7 +856,7 @@ export function generateCharacterSheetHtml(
     body {
       margin: 0;
       padding: 0;
-      font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+      font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
       font-size: 11pt;
       line-height: 14pt;
       color: #111827;
@@ -975,7 +998,15 @@ export function generateCharacterSheetHtml(
   </table>
 
   <div class="summary-footer">
-    <span>AkharStudio / ਅੱਖਰStudio</span>
+    <span>${
+      options.language === 'hi-Deva'
+        ? 'अक्षर Studio'
+        : options.language === 'en'
+        ? 'Akhar Studio'
+        : options.language === 'pa-Guru'
+        ? 'ਅੱਖਰ Studio'
+        : 'AkharStudio / ਅੱਖਰStudio'
+    }</span>
     <span>Generated from Screenplay Analysis</span>
   </div>
 </body>

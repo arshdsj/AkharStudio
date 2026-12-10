@@ -1,55 +1,40 @@
 /**
  * AkharStudioLogo.tsx - Official Branding & Identity Logo for AkharStudio
  *
- * Bold, modern, elegant logo reflecting premium Punjabi writing & screenplay craftsmanship.
- * Smoothly transitions between "AkharStudio" and "ਅੱਖਰStudio" every few minutes.
+ * Renders deterministic static language-based branding:
+ * - pa-Guru: ਅੱਖਰ Studio
+ * - hi-Deva: अक्षर Studio
+ * - en: Akhar Studio
  */
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import iconPng from '../../../assets/icon.png';
+import { ProjectLanguage } from '../../types/screenplay';
+import { DEFAULT_PROJECT_LANGUAGE, normalizeProjectLanguage } from '../../core/model/ProjectModel';
 
 interface AkharStudioLogoProps {
   className?: string;
-  transitionIntervalMs?: number; // Defaults to 2 minutes (120,000ms)
-  mode?: 'en' | 'pa'; // If provided, locks the logo to this specific mode
+  language?: ProjectLanguage;
+  mode?: ProjectLanguage | 'en' | 'pa' | 'hi';
   size?: 'sm' | 'md' | 'lg' | 'xl' | 'hero'; // Sizing variant
 }
 
 export const AkharStudioLogo: React.FC<AkharStudioLogoProps> = ({
   className = '',
-  transitionIntervalMs = 120_000, // 2 minutes
+  language,
   mode,
   size = 'md',
 }) => {
-  // 'en' -> AkharStudio, 'pa' -> ਅੱਖਰStudio
-  const [langMode, setLangMode] = useState<'en' | 'pa'>(mode || 'en');
-  const [isAnimating, setIsAnimating] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (mode) {
-      setLangMode(mode);
-    }
-  }, [mode]);
-
-  useEffect(() => {
-    // If explicit mode is fixed from parent (e.g. Welcome Screen), do not auto-transition
-    if (mode) return;
-
-    const timer = setInterval(() => {
-      triggerTransition();
-    }, transitionIntervalMs);
-
-    return () => clearInterval(timer);
-  }, [transitionIntervalMs, mode]);
-
-  const triggerTransition = () => {
-    if (mode) return; // Locked by parent
-    setIsAnimating(true);
-    setTimeout(() => {
-      setLangMode((prev) => (prev === 'en' ? 'pa' : 'en'));
-      setIsAnimating(false);
-    }, 300); // mid-point swap
-  };
+  const resolvedLanguage = normalizeProjectLanguage(
+    language ?? mode,
+    DEFAULT_PROJECT_LANGUAGE
+  );
+  const brandPrefix =
+    resolvedLanguage === 'hi-Deva'
+      ? 'अक्षर'
+      : resolvedLanguage === 'en'
+      ? 'Akhar'
+      : 'ਅੱਖਰ';
 
   const isHero = size === 'hero' || size === 'xl';
   const isLg = size === 'lg';
@@ -65,9 +50,8 @@ export const AkharStudioLogo: React.FC<AkharStudioLogoProps> = ({
 
   return (
     <div
-      onClick={mode ? undefined : triggerTransition}
-      title={mode ? undefined : "AkharStudio (ਅੱਖਰStudio) — Click to switch logo script"}
-      className={`flex items-center gap-3 select-none group ${mode ? '' : 'cursor-pointer'} transition-all duration-300 shrink-0 ${containerWidthClass} ${className}`}
+      className={`flex items-center gap-3 select-none group transition-all duration-300 shrink-0 ${containerWidthClass} ${className}`}
+      data-brand-language={resolvedLanguage}
     >
       {/* Official AkharStudio Icon Mark: Gurmukhi 'ਅ' + Film Strip + Script Red Margin */}
       <div
@@ -102,20 +86,27 @@ export const AkharStudioLogo: React.FC<AkharStudioLogoProps> = ({
       >
         <div className="akhar-logo-prefix relative inline-flex items-center justify-start shrink-0">
           <span
-            className={`transition-all duration-300 transform leading-none ${
-              isAnimating
-                ? 'opacity-0 scale-95 -translate-y-1'
-                : 'opacity-100 scale-100 translate-y-0'
-            } ${
-              langMode === 'pa'
+            key={resolvedLanguage}
+            className={`akhar-logo-prefix-enter leading-none ${
+              resolvedLanguage === 'pa-Guru'
                 ? `${
                     isHero
-                      ? 'font-bold text-3xl text-white tracking-normal font-sans'
+                      ? 'font-bold text-3xl text-white tracking-normal font-sans gurmukhi'
                       : isLg
-                      ? 'font-bold text-2xl text-white tracking-normal font-sans'
+                      ? 'font-bold text-2xl text-white tracking-normal font-sans gurmukhi'
                       : isSm
-                      ? 'font-bold text-xs text-white tracking-normal font-sans'
-                      : 'font-bold text-sm text-white tracking-normal font-sans'
+                      ? 'font-bold text-xs text-white tracking-normal font-sans gurmukhi'
+                      : 'font-bold text-sm text-white tracking-normal font-sans gurmukhi'
+                  }`
+                : resolvedLanguage === 'hi-Deva'
+                ? `${
+                    isHero
+                      ? 'font-bold text-3xl text-white tracking-normal font-sans devanagari'
+                      : isLg
+                      ? 'font-bold text-2xl text-white tracking-normal font-sans devanagari'
+                      : isSm
+                      ? 'font-bold text-xs text-white tracking-normal font-sans devanagari'
+                      : 'font-bold text-sm text-white tracking-normal font-sans devanagari'
                   }`
                 : `${
                     isHero
@@ -128,7 +119,7 @@ export const AkharStudioLogo: React.FC<AkharStudioLogoProps> = ({
                   }`
             }`}
           >
-            {langMode === 'en' ? 'Akhar' : 'ਅੱਖਰ'}
+            {brandPrefix}
           </span>
         </div>
         <span

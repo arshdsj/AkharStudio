@@ -233,88 +233,9 @@ describe('Akhar Studio — UI/UX Enhancements & Design Refinements', () => {
   /* -----------------------------------------------------------------------
    * 5. DEDICATED SETTINGS SECTION IN SIDEBAR
    * ----------------------------------------------------------------------- */
-  describe('5. Dedicated Settings Section in LeftSidebar', () => {
-    it('provides a dedicated Settings entry with Appearance, Paper Format, Autosave, and Project Library', () => {
-      const onPaperSizeChange = vi.fn();
-      const onToggleAutosave = vi.fn();
-      const onOpenLibrary = vi.fn();
-      const onThemeChange = vi.fn();
-
-      render(
-        <LeftSidebar
-          isOpen={true}
-          onClose={vi.fn()}
-          inputMode="pa"
-          onToggleInputMode={vi.fn()}
-          paperSize="letter"
-          onPaperSizeChange={onPaperSizeChange}
-          contdSetting="unasked"
-          onContdSettingChange={vi.fn()}
-          autosaveEnabled={true}
-          onToggleAutosave={onToggleAutosave}
-          onOpenCustomDictionary={vi.fn()}
-          onOpenHelp={vi.fn()}
-          onOpenDiagnostics={vi.fn()}
-          onOpenLibrary={onOpenLibrary}
-          draft={dummyDraft}
-          theme="dark"
-          onThemeChange={onThemeChange}
-        />
-      );
-
-      // Tab list contains Scenes, Tools, and Settings
-      const settingsTab = screen.getByRole('tab', { name: /Settings/i });
-      expect(settingsTab).toBeInTheDocument();
-
-      // Click Settings tab to switch into dedicated settings area
-      fireEvent.click(settingsTab);
-      expect(settingsTab.getAttribute('aria-selected')).toBe('true');
-
-      // Verify Appearance controls (Dark, Darker, Light)
-      const darkBtn = screen.getByRole('radio', { name: 'Dark' });
-      const darkerBtn = screen.getByRole('radio', { name: 'Darker' });
-      const lightBtn = screen.getByRole('radio', { name: 'Light' });
-
-      expect(darkBtn).toBeInTheDocument();
-      expect(darkerBtn).toBeInTheDocument();
-      expect(lightBtn).toBeInTheDocument();
-
-      // Click Darker mode
-      fireEvent.click(darkerBtn);
-      expect(onThemeChange).toHaveBeenCalledWith('darker');
-
-      // Click Light mode
-      fireEvent.click(lightBtn);
-      expect(onThemeChange).toHaveBeenCalledWith('light');
-
-      // Verify Paper Format controls (US Letter, A4)
-      const a4Btn = screen.getByRole('radio', { name: /^A4/ });
-      expect(a4Btn).toBeInTheDocument();
-      fireEvent.click(a4Btn);
-      expect(onPaperSizeChange).toHaveBeenCalledWith('a4');
-
-      // Verify Autosave toggle
-      const autosaveSwitch = screen.getByRole('switch', { name: 'Autosave' });
-      expect(autosaveSwitch).toBeInTheDocument();
-      fireEvent.click(autosaveSwitch);
-      expect(onToggleAutosave).toHaveBeenCalledWith(false);
-
-      // Verify Project Library & Backups entry
-      const libraryEntry = screen.getByRole('button', { name: /Project Library & Backups/i });
-      expect(libraryEntry).toBeInTheDocument();
-      fireEvent.click(libraryEntry);
-      expect(onOpenLibrary).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  /* -----------------------------------------------------------------------
-   * 6. REDESIGNED BOTTOM SECTION OF THE SIDEBAR
-   * ----------------------------------------------------------------------- */
-  describe('6. Redesigned Bottom Section of the Sidebar', () => {
-    it('places Keyboard Shortcuts & Help, About, and Diagnostics at the bottom with expanding labels', () => {
-      const onOpenHelp = vi.fn();
-      const onOpenAbout = vi.fn();
-      const onOpenDiagnostics = vi.fn();
+  describe('5. Consolidated Settings Entry in LeftSidebar', () => {
+    it('renders only Scenes and Tools tabs and provides a full-width Settings entry at bottom', () => {
+      const onOpenSettings = vi.fn();
 
       render(
         <LeftSidebar
@@ -326,38 +247,55 @@ describe('Akhar Studio — UI/UX Enhancements & Design Refinements', () => {
           onPaperSizeChange={vi.fn()}
           contdSetting="unasked"
           onContdSettingChange={vi.fn()}
+          autosaveEnabled={true}
+          onToggleAutosave={vi.fn()}
           onOpenCustomDictionary={vi.fn()}
-          onOpenHelp={onOpenHelp}
-          onOpenAbout={onOpenAbout}
-          onOpenDiagnostics={onOpenDiagnostics}
+          onOpenHelp={vi.fn()}
+          onOpenDiagnostics={vi.fn()}
+          onOpenLibrary={vi.fn()}
+          onOpenSettings={onOpenSettings}
+          draft={dummyDraft}
+          theme="dark"
+          onThemeChange={vi.fn()}
+        />
+      );
+
+      const tabs = screen.getAllByRole('tab');
+      expect(tabs).toHaveLength(2);
+      expect(screen.queryByRole('tab', { name: /Settings/i })).not.toBeInTheDocument();
+
+      const settingsEntry = screen.getByTestId('sidebar-settings-entry');
+      expect(settingsEntry).toBeInTheDocument();
+      expect(settingsEntry).toHaveTextContent('Settings');
+      fireEvent.click(settingsEntry);
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('6. Removal of Old Bottom Utility Icons', () => {
+    it('removes Keyboard Shortcuts & Help, About, Account, and Diagnostics icons from sidebar bottom', () => {
+      render(
+        <LeftSidebar
+          isOpen={true}
+          onClose={vi.fn()}
+          inputMode="pa"
+          onToggleInputMode={vi.fn()}
+          paperSize="letter"
+          onPaperSizeChange={vi.fn()}
+          contdSetting="unasked"
+          onContdSettingChange={vi.fn()}
+          onOpenCustomDictionary={vi.fn()}
+          onOpenHelp={vi.fn()}
+          onOpenAbout={vi.fn()}
+          onOpenDiagnostics={vi.fn()}
           onOpenLibrary={vi.fn()}
           draft={dummyDraft}
         />
       );
 
-      // Verify items are rendered in bottom section with accessible names
-      const helpBtn = screen.getByRole('button', { name: 'Keyboard Shortcuts & Help' });
-      const aboutBtn = screen.getByRole('button', { name: 'About Akhar Studio' });
-      const diagBtn = screen.getByRole('button', { name: 'Diagnostics Console' });
-
-      expect(helpBtn).toBeInTheDocument();
-      expect(aboutBtn).toBeInTheDocument();
-      expect(diagBtn).toBeInTheDocument();
-
-      // Verify sidebar-bottom-item classes for hover expansion
-      expect(helpBtn.classList.contains('sidebar-bottom-item')).toBe(true);
-      expect(aboutBtn.classList.contains('sidebar-bottom-item')).toBe(true);
-      expect(diagBtn.classList.contains('sidebar-bottom-item')).toBe(true);
-
-      // Trigger actions
-      fireEvent.click(helpBtn);
-      expect(onOpenHelp).toHaveBeenCalledTimes(1);
-
-      fireEvent.click(aboutBtn);
-      expect(onOpenAbout).toHaveBeenCalledTimes(1);
-
-      fireEvent.click(diagBtn);
-      expect(onOpenDiagnostics).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('button', { name: 'Keyboard Shortcuts & Help' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'About Akhar Studio' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Diagnostics Console' })).not.toBeInTheDocument();
     });
   });
 });

@@ -1,0 +1,71 @@
+/* ==========================================================================
+   vkb.css — Akhar Studio Virtual Keyboard (visual layer only). Prefix: vkb-
+   Additive. Load after tokens.css, themes.css, components.css, motion.css, vkb-tokens.css.
+   Only transform, opacity, background-color and color are animated.
+   ========================================================================== */
+.vkb { width: min(var(--vkb-width), 100%); box-sizing: border-box; background: var(--vkb-tray);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-overlay), inset 0 1px 0 var(--line-edge);
+  color: var(--text-primary); font: var(--text-sm)/var(--leading-tight) var(--font-ui); user-select: none; -webkit-user-select: none; overflow: hidden; }
+.vkb[hidden] { display: none; }
+.vkb[data-state="open"]    { animation: vkb-in  var(--dur-enter) var(--ease) both; }
+.vkb[data-state="closing"] { animation: vkb-out var(--dur-exit) var(--ease-in) both; pointer-events: none; }
+@keyframes vkb-in  { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes vkb-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px); } }
+
+/* ---- Header: one line, just the title and a close button ------------------ */
+.vkb__head { height: var(--vkb-header-h); display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 calc(var(--vkb-pad) + 4px); }
+.vkb__title { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--text-primary); white-space: nowrap; }
+
+/* ---- Keys directly on the panel (no inner tray) ---------------------------- */
+.vkb__tray { padding: 0 var(--vkb-pad) var(--vkb-pad); display: flex; flex-direction: column; gap: var(--vkb-gap); }
+.vkb-row { display: grid; grid-template-columns: repeat(var(--vkb-cols), minmax(0, 1fr)); column-gap: var(--vkb-gap); }
+
+/* ---- Key ------------------------------------------------------------------ */
+.vkb-key { position: relative; grid-column: span var(--w, 4); height: var(--vkb-key-h); padding: 0; border: 0; margin: 0; cursor: pointer;
+  background: var(--vkb-key); color: var(--text-primary); border-radius: var(--radius-sm);
+  box-shadow: 0 1px 0 var(--vkb-key-edge), inset 0 1px 0 var(--line-edge); font: inherit;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
+.vkb-key:hover { background: var(--vkb-key-hover); }
+.vkb-key:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.vkb-key[data-pressed], .vkb-key:active { background: var(--vkb-key-down); transform: translateY(1px); box-shadow: inset 0 1px 0 var(--line-edge); }
+
+.vkb-key__hint { position: absolute; top: 5px; left: 7px; font-size: var(--vkb-hint); line-height: 1; font-weight: var(--weight-medium); color: var(--text-secondary); }
+.vkb-key__main { position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--vkb-glyph); line-height: 1; font-weight: var(--weight-medium); padding-top: 2px; }
+.vkb-key__main:lang(pa), .vkb-key__main:lang(hi) { font-size: calc(var(--vkb-glyph) * 1.08); }
+.vkb-key__main[data-latin] { font-size: 15px; font-weight: var(--weight-regular); }
+.vkb[data-secondary="off"] .vkb-key__sub { display: none; }
+.vkb-key__sub { position: absolute; right: 6px; bottom: 4px; font-size: var(--vkb-sub); line-height: 1; color: var(--text-secondary); }
+.vkb-key__sub:lang(pa), .vkb-key__sub:lang(hi) { font-size: calc(var(--vkb-sub) * 1.08); }
+
+/* Function keys: quieter fill, small label, no glyph stack */
+.vkb-key--fn { background: var(--vkb-key-fn); color: var(--text-secondary); font-size: var(--vkb-fn); font-weight: var(--weight-medium); letter-spacing: .01em;
+  display: flex; align-items: center; justify-content: center; gap: 6px; }
+.vkb-key--fn:hover { background: var(--vkb-key-hover); color: var(--text-primary); }
+.vkb-key--fn svg { width: 14px; height: 14px; }
+.vkb-key--fn.vkb-key--left  { justify-content: flex-start; padding-left: 10px; }
+.vkb-key--fn.vkb-key--right { justify-content: flex-end; padding-right: 10px; }
+.vkb-key--space { background: var(--vkb-key); }
+
+/* Glyph swap when the mode changes (opacity only) */
+.vkb-key__main[data-swap], .vkb-key__sub[data-swap], .vkb-key__hint[data-swap] { animation: vkb-swap var(--dur-base) var(--ease) both; }
+@keyframes vkb-swap { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---- States --------------------------------------------------------------- */
+/* Lit: a modifier that is down (Shift, Alt, AltGr, Caps), or in Alt mode a key that has an alternate character.
+   Selection = tint fill only (text stays primary, so contrast never depends on the accent). No outline, no border. */
+.vkb-key[data-lit] { background: linear-gradient(var(--vkb-key-lit), var(--vkb-key-lit)), var(--vkb-key); color: var(--text-primary); }
+.vkb-key[data-lit] .vkb-key__hint, .vkb-key[data-lit] .vkb-key__sub { color: var(--text-primary); }   /* legends on a tinted key: primary keeps 4.5:1 */
+.vkb-key[data-lit]:hover { background: linear-gradient(var(--vkb-key-lit), var(--vkb-key-lit)), var(--vkb-key); }   /* a lit key does not change on hover */
+.vkb-key[data-lit][data-pressed] { background: linear-gradient(var(--vkb-key-lit), var(--vkb-key-lit)), var(--vkb-key-down); }
+/* On the momentary pressed fill, legends step up to primary so they keep 4.5:1 */
+.vkb-key[data-pressed] .vkb-key__hint, .vkb-key[data-pressed] .vkb-key__sub, .vkb-key:active .vkb-key__hint, .vkb-key:active .vkb-key__sub, .vkb-key--fn[data-pressed], .vkb-key--fn:active { color: var(--text-primary); }
+/* Alt mode: keys WITHOUT an alternate step back to the function-key fill so the lit ones read at a glance (text keeps full contrast). */
+.vkb[data-mode="alt"] .vkb-key:not([data-lit]):not(.vkb-key--fn) { background: var(--vkb-key-fn); box-shadow: inset 0 1px 0 var(--line-edge); }
+.vkb[data-mode="alt"] .vkb-key:not([data-lit]):not(.vkb-key--fn):hover { background: var(--vkb-key-hover); }
+
+.vkb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) { .vkb-key { transition: none; } .vkb-key__main[data-swap], .vkb-key__sub[data-swap], .vkb-key__hint[data-swap] { animation: none; } }
+
+/* Narrow host (<= 680px): keys scale down; legends stay above 10px */
+@media (max-width: 680px) { .vkb { --vkb-key-h: 38px; --vkb-glyph: 17px; --vkb-gap: 3px; } }

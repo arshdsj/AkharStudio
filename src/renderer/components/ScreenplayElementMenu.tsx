@@ -133,13 +133,9 @@ export const ScreenplayElementMenu: React.FC<ScreenplayElementMenuProps> = ({
       aria-label="Screenplay Elements"
       onMouseDown={(e) => e.preventDefault()}
       onPointerDown={(e) => e.preventDefault()}
-      className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 flex flex-col p-1.5 select-none transition-all animate-in fade-in slide-in-from-bottom-1 duration-150"
+      className="ds-menu absolute bottom-full mb-3 left-1/2 -translate-x-1/2 z-50 flex flex-col select-none"
       style={{
         width: '204px',
-        backgroundColor: 'var(--surface-overlay)',
-        border: '1px solid var(--line-separator)',
-        boxShadow: 'var(--shadow-overlay), inset 0 1px 0 var(--line-edge)',
-        borderRadius: 'var(--radius-md)',
         color: 'var(--text-primary)',
       }}
     >
@@ -158,50 +154,18 @@ export const ScreenplayElementMenu: React.FC<ScreenplayElementMenuProps> = ({
               onClose();
               onKeepFocus?.();
             }}
-            className="flex items-center justify-between w-full px-2.5 py-1.5 rounded-md text-left transition-colors cursor-pointer group"
-            style={{
-              backgroundColor: isSelected ? 'var(--surface-selected)' : 'transparent',
-              color: isSelected ? 'var(--text-accent)' : 'var(--text-primary)',
-              borderRadius: 'var(--radius-sm)',
-            }}
-            onMouseEnter={(e) => {
-              if (!isSelected) {
-                e.currentTarget.style.backgroundColor = 'var(--surface-hover)';
-                e.currentTarget.style.color = 'var(--text-primary)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (!isSelected) {
-                e.currentTarget.style.backgroundColor = 'transparent';
-                e.currentTarget.style.color = 'var(--text-primary)';
-              }
-            }}
+            className="ds-row w-full text-left"
+            style={
+              isSelected
+                ? { backgroundColor: 'var(--surface-selected)', fontWeight: 'var(--weight-medium)' }
+                : undefined
+            }
           >
-            {/* Left: Icon & Label */}
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                style={{
-                  color: isSelected ? 'var(--text-accent)' : 'var(--text-secondary)',
-                }}
-              >
-                {opt.icon}
-              </span>
-              <span
-                className={`text-[13px] truncate ${
-                  isSelected ? 'font-semibold' : 'font-normal'
-                }`}
-              >
-                {opt.label}
-              </span>
-            </div>
-
-            {/* Right: Shortcut badge */}
-            <span
-              className="text-[11px] font-mono tracking-tight shrink-0 ml-2"
-              style={{
-                color: isSelected ? 'var(--text-accent)' : 'var(--text-disabled)',
-              }}
-            >
+            <span className="ds-row__icon" style={isSelected ? { color: 'var(--text-accent)' } : undefined}>
+              {opt.icon}
+            </span>
+            <span className="ds-row__label">{opt.label}</span>
+            <span className="ds-row__meta font-mono text-[11px]">
               {cmdSymbol} {opt.shortcutNumber}
             </span>
           </button>

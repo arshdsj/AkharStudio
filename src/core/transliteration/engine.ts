@@ -321,7 +321,7 @@ export class GurmukhiTransliterator {
     const lower = roman.toLowerCase();
 
     // 2. Exact match from Custom Dictionary (Rank 1+)
-    const customMatches = this.customDict ? this.customDict.getExactMatches(lower) : [];
+    const customMatches = this.customDict ? this.customDict.getExactMatches(lower, 'pa-Guru') : [];
 
     // 3. Core single-character morphemes & fixed interjections (restored in v1.2)
     if (lower === 'ch') {

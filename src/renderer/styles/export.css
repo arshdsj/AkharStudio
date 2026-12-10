@@ -45,11 +45,15 @@
 /* ---- Paper typography: 12pt Courier on a 595pt-wide A4 = 2.017cqw ---------------- */
 .ex-pg { position: absolute; inset: 0; padding: 11cqw 9cqw 0 17cqw; font-size: 2.017cqw; line-height: 1.5; }
 .ex-pg p { margin: 0; }
-.ex-pg--title { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; text-align: center; padding: 34cqw 12cqw 0; }
-.ex-pg--title .ex-t  { font-size: 5.6cqw; font-weight: 700; line-height: 1.4; letter-spacing: .02em; }
-.ex-pg--title .ex-by { margin-top: 6cqw; color: var(--paper-mute); }
-.ex-pg--title .ex-au { margin-top: 1cqw; }
-.ex-pg--title .ex-ct { position: absolute; left: 17cqw; bottom: 9cqw; text-align: left; color: var(--paper-mute); font-size: 1.7cqw; }
+.ex-pg--title { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; text-align: center; padding: 28cqw 12cqw 8cqw 17cqw; }
+.ex-artwork-wrap { width: 100%; display: flex; justify-content: center; margin-bottom: 4cqw; }
+.ex-artwork { object-fit: contain; display: block; }
+.ex-artwork-error { font-size: 1.6cqw; color: var(--text-danger, #c62828); margin-bottom: 3cqw; }
+.ex-pg--title .ex-t  { font-size: 3.4cqw; font-weight: 700; line-height: 1.35; letter-spacing: .04em; text-transform: uppercase; word-break: break-word; }
+.ex-pg--title .ex-by { margin-top: 3cqw; font-size: 2.0cqw; color: var(--paper-mute); }
+.ex-pg--title .ex-au { margin-top: 1.2cqw; font-size: 2.4cqw; }
+.ex-pg--title .ex-title-bottom { position: absolute; left: 17cqw; right: 9cqw; bottom: 7cqw; text-align: left; color: var(--paper-mute); font-size: 1.65cqw; line-height: 1.3; }
+.ex-pg--title .ex-ct { white-space: pre-wrap; margin-top: 0.8cqw; }
 .ex-pn  { position: absolute; top: 6cqw; right: 9cqw; }
 .ex-sh  { font-weight: 700; text-transform: uppercase; margin-bottom: 1.6cqw !important; }
 .ex-ac  { margin-bottom: 1.6cqw !important; }

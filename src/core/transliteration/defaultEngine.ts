@@ -9,15 +9,15 @@ import { PersonalizationEngine } from './personalization';
 import { GurmukhiTransliterator } from './engine';
 import rawLexiconData from '../../../assets/data/punjabi_lexicon.json';
 
-const globalLexicon = new GurmukhiLexicon();
-globalLexicon.loadEntries(rawLexiconData as [string, number][]);
+export const globalPunjabiLexicon = new GurmukhiLexicon();
+globalPunjabiLexicon.loadEntries(rawLexiconData as [string, number][]);
 
 export const globalUserDict = new UserDictionary();
 export const globalCustomDict = new CustomDictionary();
 export const globalPersonalization = new PersonalizationEngine();
 
 export const defaultTransliterator = new GurmukhiTransliterator(
-  globalLexicon,
+  globalPunjabiLexicon,
   globalUserDict,
   globalCustomDict,
   globalPersonalization

@@ -4,10 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/icon.png" />
-    <title>AkharStudio — Punjabi Screenplay & Writing Studio</title>
+    <title>AkharStudio — Punjabi &amp; Hindi Screenplay Studio</title>
     <script>
       (function () {
         try {
+          var lang = localStorage.getItem('akhar_ui_language');
+          if (lang === 'hi' || lang === 'en') {
+            document.documentElement.lang = lang;
+          }
           var t = localStorage.getItem('scriptEditor.theme');
           var active = (t === 'darker' || t === 'light') ? t : 'dark';
           document.documentElement.setAttribute('data-theme', active);
@@ -31,6 +35,18 @@
       @font-face {
         font-family: 'Noto Sans Gurmukhi';
         src: url('/fonts/NotoSansGurmukhi.ttf') format('truetype');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Noto Sans Devanagari';
+        src: url('/fonts/NotoSansDevanagari.ttf') format('truetype');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Noto Serif Devanagari';
+        src: url('/fonts/NotoSerifDevanagari.ttf') format('truetype');
         font-weight: 100 900;
         font-display: swap;
       }

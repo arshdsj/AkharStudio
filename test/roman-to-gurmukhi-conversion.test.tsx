@@ -58,8 +58,8 @@ describe('Roman to Gurmukhi Conversion & Top-Bar Button Removal', () => {
 
       // Verify essential top-bar items remain intact and properly displayed
       expect(screen.getByRole('button', { name: /Projects/i })).toBeInTheDocument();
-      expect(screen.getByLabelText(/Project Title/i)).toBeInTheDocument();
-      expect(screen.getByDisplayValue('ਮੇਰੀ ਸਕ੍ਰਿਪਟ')).toBeInTheDocument();
+      expect(screen.getByRole('tablist', { name: 'Projects' })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: /ਮੇਰੀ ਸਕ੍ਰਿਪਟ/i })).toBeInTheDocument();
     });
   });
 

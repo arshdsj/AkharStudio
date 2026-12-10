@@ -14,6 +14,7 @@ import {
   DatabaseProjectSummary,
   BackupExportResult,
   BackupImportResult,
+  ProjectLanguage,
 } from '../types/screenplay';
 import { CustomDictionaryEntry } from '../core/transliteration/customDictionary';
 import {
@@ -25,6 +26,7 @@ import {
   CloudSyncStatusReport,
   ConflictResolutionChoice,
 } from '../types/sync';
+import { AppSettings, SettingsHostContext } from '../types/settings';
 
 export interface ExportResult {
   success?: boolean;
@@ -53,6 +55,8 @@ export interface ElectronAPI {
   dbListProjects: () => Promise<DatabaseProjectSummary[]>;
   dbDeleteProject: (id: string) => Promise<boolean>;
   getLaunchLogoMode: () => Promise<'en' | 'pa'>;
+  getDefaultProjectLanguage: () => Promise<ProjectLanguage>;
+  setDefaultProjectLanguage: (language: ProjectLanguage) => Promise<ProjectLanguage>;
   exportDatabaseBackupDialog: () => Promise<BackupExportResult>;
   importDatabaseBackupDialog: () => Promise<BackupImportResult>;
 
@@ -80,7 +84,9 @@ export interface ElectronAPI {
   checkInterruptedSession: () => Promise<SessionRecoveryCheckpoint | null>;
   clearSessionCheckpoint: () => Promise<boolean>;
   confirmQuit: (options?: { forceQuit?: boolean }) => Promise<boolean>;
-  onRequestClose: (callback: () => void) => () => void;
+  cancelClose: () => Promise<boolean>;
+  toggleMaximize: () => Promise<boolean>;
+  onRequestClose: (callback: (payload?: { origin?: 'window-close' | 'keyboard-quit' }) => void) => () => void;
   removeRecentFile: (filePath: string) => Promise<boolean>;
   getProjectData: (id: string, filePath?: string) => Promise<ScriptProject | null>;
   deleteProject: (id: string, filePath?: string) => Promise<boolean>;
@@ -140,6 +146,12 @@ export interface ElectronAPI {
   syncNotifyNetworkStatus: (isOnline: boolean) => Promise<boolean>;
   onSyncStatusChanged: (callback: (status: CloudSyncStatusReport) => void) => () => void;
   onSyncConflictDetected: (callback: (conflict: SyncConflict) => void) => () => void;
+
+  // Application Settings & Host Context
+  getAllSettings: () => Promise<AppSettings>;
+  saveAllSettings: (settings: AppSettings) => Promise<AppSettings>;
+  getSettingsHostContext: () => Promise<SettingsHostContext>;
+  revealDataFolder: () => Promise<boolean>;
 }
 
 export type CloudAuthState =
@@ -210,6 +222,7 @@ const api: ElectronAPI = {
       'menu:export-db-backup',
       'menu:import-db-backup',
       'menu:about',
+      'menu:settings',
     ];
 
     const cleanups = listeners.map((event) => {
@@ -231,6 +244,8 @@ const api: ElectronAPI = {
   dbListProjects: () => ipcRenderer.invoke('db:list-projects'),
   dbDeleteProject: (id) => ipcRenderer.invoke('db:delete-project', id),
   getLaunchLogoMode: () => ipcRenderer.invoke('app:get-launch-logo-mode'),
+  getDefaultProjectLanguage: () => ipcRenderer.invoke('settings:get-default-language'),
+  setDefaultProjectLanguage: (language) => ipcRenderer.invoke('settings:set-default-language', language),
   exportDatabaseBackupDialog: () => ipcRenderer.invoke('storage:export-database-backup-dialog'),
   importDatabaseBackupDialog: () => ipcRenderer.invoke('storage:import-database-backup-dialog'),
 
@@ -248,8 +263,10 @@ const api: ElectronAPI = {
   checkInterruptedSession: () => ipcRenderer.invoke('app:check-interrupted-session'),
   clearSessionCheckpoint: () => ipcRenderer.invoke('app:clear-session-checkpoint'),
   confirmQuit: (options) => ipcRenderer.invoke('app:confirm-quit', options),
-  onRequestClose: (callback: () => void) => {
-    const handler = () => callback();
+  cancelClose: () => ipcRenderer.invoke('app:cancel-close'),
+  toggleMaximize: () => ipcRenderer.invoke('app:toggle-maximize'),
+  onRequestClose: (callback: (payload?: { origin?: 'window-close' | 'keyboard-quit' }) => void) => {
+    const handler = (_event: any, payload?: { origin?: 'window-close' | 'keyboard-quit' }) => callback(payload);
     ipcRenderer.on('app:request-close', handler);
     return () => ipcRenderer.removeListener('app:request-close', handler);
   },
@@ -303,6 +320,12 @@ const api: ElectronAPI = {
     ipcRenderer.on('sync:conflict-detected', handler);
     return () => ipcRenderer.removeListener('sync:conflict-detected', handler);
   },
+
+  // Application Settings & Host Context
+  getAllSettings: () => ipcRenderer.invoke('settings:get-all'),
+  saveAllSettings: (settings) => ipcRenderer.invoke('settings:save-all', settings),
+  getSettingsHostContext: () => ipcRenderer.invoke('settings:get-host-context'),
+  revealDataFolder: () => ipcRenderer.invoke('settings:reveal-data-folder'),
 };
 
 export type {

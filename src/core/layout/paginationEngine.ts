@@ -1105,7 +1105,8 @@ export class PaginationEngine implements IPaginationEngine {
     layoutService?: ITextLayoutService,
     options?: PaginationOptions
   ): { id: string; type: ScreenplayBlockType; text: string; lines: LayoutLine[]; characterName?: string }[] {
-    const defaultFontFamily = options?.fontFamily ?? 'Courier Prime, Noto Sans Gurmukhi, monospace';
+    const defaultFontFamily =
+      options?.fontFamily ?? 'Courier Prime, Noto Sans Gurmukhi, Noto Sans Devanagari, monospace';
     const defaultFontSizePt = options?.fontSizePt ?? 12;
     const linePitchPt = profile.linePitchPt;
 

@@ -18,6 +18,9 @@ Punjabi/pa.txt
 Punjabi/pan/
 Punjabi/out/
 Punjabi/pawiki-latest-pages-articles.xml.bz2
+Hindi/hi-*.txt
+Hindi/out/
+Hindi/checkpoints/
 
 # Python cache & artifacts
 __pycache__/

@@ -14,10 +14,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Languages, ArrowRight, Check, AlertCircle, Copy } from 'lucide-react';
 import {
   convertRomanPunjabiToGurmukhi,
+  convertRomanHindiToDevanagari,
   ConversionResult,
   ConvertedToken,
 } from '../../core/transliteration/textConverter';
 import { defaultTransliterator } from '../../core/transliteration/defaultEngine';
+import { defaultHindiTransliterator } from '../../core/hindi/defaultHindiEngine';
+import { ProjectLanguage } from '../../types/screenplay';
 import { useModalTransition } from '../hooks/useModalTransition';
 
 export interface PasteConvertModalProps {
@@ -26,6 +29,7 @@ export interface PasteConvertModalProps {
   onInsert: (gurmukhiText: string, mode: 'cursor' | 'replace-all') => void;
   initialText?: string;
   hasSelection?: boolean;
+  projectLanguage?: ProjectLanguage;
 }
 
 export const PasteConvertModal: React.FC<PasteConvertModalProps> = ({
@@ -34,6 +38,7 @@ export const PasteConvertModal: React.FC<PasteConvertModalProps> = ({
   onInsert,
   initialText = '',
   hasSelection = false,
+  projectLanguage = 'pa-Guru',
 }) => {
   const [inputText, setInputText] = useState('');
   const [outputText, setOutputText] = useState('');
@@ -48,9 +53,12 @@ export const PasteConvertModal: React.FC<PasteConvertModalProps> = ({
       const textToUse = typeof initialText === 'string' ? initialText : '';
       setInputText(textToUse);
       if (textToUse.trim()) {
-        const res = convertRomanPunjabiToGurmukhi(textToUse, defaultTransliterator, {
-          preserveEnglish,
-        });
+        const res =
+          projectLanguage === 'hi-Deva'
+            ? convertRomanHindiToDevanagari(textToUse, defaultHindiTransliterator)
+            : convertRomanPunjabiToGurmukhi(textToUse, defaultTransliterator, {
+                preserveEnglish,
+              });
         setConversionResult(res);
         setOutputText(res.convertedText);
       } else {
@@ -75,9 +83,12 @@ export const PasteConvertModal: React.FC<PasteConvertModalProps> = ({
       setConversionResult(null);
       return;
     }
-    const res = convertRomanPunjabiToGurmukhi(inputText, defaultTransliterator, {
-      preserveEnglish,
-    });
+    const res =
+      projectLanguage === 'hi-Deva'
+        ? convertRomanHindiToDevanagari(inputText, defaultHindiTransliterator)
+        : convertRomanPunjabiToGurmukhi(inputText, defaultTransliterator, {
+            preserveEnglish,
+          });
     setConversionResult(res);
     setOutputText(res.convertedText);
   };

@@ -6,6 +6,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, useImperativeHandle, forwardRef } from 'react';
 import { defaultTransliterator } from '../../core/transliteration/defaultEngine';
+import { defaultHindiTransliterator } from '../../core/hindi/defaultHindiEngine';
 import { GurmukhiTransliterator, SuggestionDetail } from '../../core/transliteration/engine';
 import { TransliterationPopup } from './TransliterationPopup';
 
@@ -19,7 +20,7 @@ export interface TransliteratedInputProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
-  inputMode: 'pa' | 'en';
+  inputMode: 'pa' | 'hi' | 'en';
   transliterator?: GurmukhiTransliterator;
   onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>, isTranslitActive: boolean) => void;
   className?: string;
@@ -85,7 +86,11 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
         const toInsert = chosen + trailing;
         const nextVal = prefix + toInsert + suffix;
 
-        transliterator.recordSelection(chosen, romanBuffer);
+        if (inputMode === 'hi') {
+          defaultHindiTransliterator.recordSelection(chosen, romanBuffer);
+        } else {
+          transliterator.recordSelection(chosen, romanBuffer);
+        }
 
         setRomanBuffer('');
         setCandidates([]);
@@ -104,7 +109,7 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
           }
         });
       },
-      [anchorPos, romanBuffer, transliterator, onChange]
+      [anchorPos, romanBuffer, transliterator, inputMode, onChange]
     );
 
     // Commit literal Roman buffer without transliteration
@@ -250,14 +255,21 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
               inputRef.current?.setSelectionRange(anchorPos!, anchorPos!);
             });
           } else {
-            const detailed = transliterator.suggestWithDetails(newBuf, 5);
-            const cands = [...detailed.candidates];
+            let cands: string[];
+            let details: SuggestionDetail[] = [];
+            if (inputMode === 'hi') {
+              cands = [...defaultHindiTransliterator.suggest(newBuf, 5)];
+            } else {
+              const detailed = transliterator.suggestWithDetails(newBuf, 5);
+              cands = [...detailed.candidates];
+              details = detailed.details;
+            }
             if (!newBuf.startsWith('{') && !cands.includes(newBuf)) {
               cands.push(newBuf);
             }
             setRomanBuffer(newBuf);
             setCandidates(cands);
-            setCandidateDetails(detailed.details);
+            setCandidateDetails(details);
             setSelectedIndex(0);
 
             const currentVal = inputRef.current?.value || '';
@@ -306,8 +318,15 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
         const suffix = currentVal.slice(currentAnchor + romanBuffer.length);
         const newBuf = romanBuffer + e.key;
 
-        const detailed = transliterator.suggestWithDetails(newBuf, 5);
-        const cands = [...detailed.candidates];
+        let cands: string[];
+        let details: SuggestionDetail[] = [];
+        if (inputMode === 'hi') {
+          cands = [...defaultHindiTransliterator.suggest(newBuf, 5)];
+        } else {
+          const detailed = transliterator.suggestWithDetails(newBuf, 5);
+          cands = [...detailed.candidates];
+          details = detailed.details;
+        }
         if (!newBuf.startsWith('{') && !cands.includes(newBuf)) {
           cands.push(newBuf);
         }
@@ -315,7 +334,7 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
         setAnchorPos(currentAnchor);
         setRomanBuffer(newBuf);
         setCandidates(cands);
-        setCandidateDetails(detailed.details);
+        setCandidateDetails(details);
         setSelectedIndex(0);
 
         const nextVal = prefix + newBuf + suffix;
@@ -363,7 +382,10 @@ export const TransliteratedInput = forwardRef<TransliteratedInputHandle, Transli
         />
 
         {/* Transliteration Candidates Popup */}
-        {inputMode === 'pa' && romanBuffer.length > 0 && candidates.length > 0 && popupCoords && (
+        {(inputMode === 'pa' || inputMode === 'hi') &&
+          romanBuffer.length > 0 &&
+          candidates.length > 0 &&
+          popupCoords && (
           <TransliterationPopup
             isOpen={true}
             romanBuffer={romanBuffer}

@@ -7,6 +7,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SuggestionDetail } from '../../core/transliteration/engine';
+import { useHidePersistentHints } from '../hooks/useHidePersistentHints';
 
 interface TransliterationPopupProps {
   isOpen: boolean;
@@ -18,6 +19,7 @@ interface TransliterationPopupProps {
   coords: { top: number; left: number; bottom?: number; right?: number } | null;
   isVirtualKeyboardOpen?: boolean;
   keyboardHeight?: number;
+  hidePersistentHints?: boolean;
 }
 
 export const TransliterationPopup: React.FC<TransliterationPopupProps> = ({
@@ -30,7 +32,9 @@ export const TransliterationPopup: React.FC<TransliterationPopupProps> = ({
   coords,
   isVirtualKeyboardOpen = false,
   keyboardHeight,
+  hidePersistentHints,
 }) => {
+  const shouldHideHints = useHidePersistentHints(hidePersistentHints);
   const containerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [, setTick] = useState(0);
@@ -97,18 +101,20 @@ export const TransliterationPopup: React.FC<TransliterationPopupProps> = ({
       }}
       className="w-72 overflow-hidden font-sans select-none"
     >
-      {/* Header showing active Roman buffer */}
-      <div
-        className="px-3 py-1.5 flex items-center justify-between font-mono"
-        style={{
-          boxShadow: 'inset 0 -1px 0 var(--line-separator)',
-          fontSize: 'var(--text-xs)',
-          background: 'var(--surface-sunken)',
-        }}
-      >
-        <span style={{ color: 'var(--text-secondary)' }}>Roman:</span>
-        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{romanBuffer}</span>
-      </div>
+      {/* Header showing active Roman buffer (omitted when persistent hints are hidden) */}
+      {!shouldHideHints && (
+        <div
+          className="px-3 py-1.5 flex items-center justify-between font-mono"
+          style={{
+            boxShadow: 'inset 0 -1px 0 var(--line-separator)',
+            fontSize: 'var(--text-xs)',
+            background: 'var(--surface-sunken)',
+          }}
+        >
+          <span style={{ color: 'var(--text-secondary)' }}>Roman:</span>
+          <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{romanBuffer}</span>
+        </div>
+      )}
 
       {/* Candidate List */}
       <div ref={listRef} className="p-1 space-y-0.5 max-h-52 overflow-y-auto">
@@ -176,19 +182,21 @@ export const TransliterationPopup: React.FC<TransliterationPopupProps> = ({
         })}
       </div>
 
-      {/* Accessible footer guide */}
-      <div
-        className="px-3 py-1 flex items-center justify-between"
-        style={{
-          boxShadow: 'inset 0 1px 0 var(--line-separator)',
-          fontSize: 'var(--text-xs)',
-          color: 'var(--text-disabled)',
-          background: 'var(--surface-sunken)',
-        }}
-      >
-        <span>↑↓ to navigate</span>
-        <span>Esc / Shift+Space: English</span>
-      </div>
+      {/* Accessible footer guide (omitted when persistent hints are hidden) */}
+      {!shouldHideHints && (
+        <div
+          className="px-3 py-1 flex items-center justify-between"
+          style={{
+            boxShadow: 'inset 0 1px 0 var(--line-separator)',
+            fontSize: 'var(--text-xs)',
+            color: 'var(--text-disabled)',
+            background: 'var(--surface-sunken)',
+          }}
+        >
+          <span>↑↓ to navigate</span>
+          <span>Esc / Shift+Space: English</span>
+        </div>
+      )}
     </div>
   );
 

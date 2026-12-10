@@ -404,7 +404,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
           }}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+          <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             Insert Link
           </span>
           <input
@@ -457,19 +457,17 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
         <div
           role="dialog"
           aria-label="Annotation Layer Dialog"
-          className="fixed p-1.5 rounded-lg select-none shadow-2xl flex flex-col gap-0.5 z-50 animate-in fade-in"
+          className="ds-menu fixed select-none flex flex-col z-50"
           style={{
             left: `${layersAnchorRect.right + 12}px`,
             top: `${Math.max(16, Math.min(layersAnchorRect.top - 40, window.innerHeight - 260))}px`,
-            width: '180px',
-            backgroundColor: 'var(--surface-overlay)',
-            border: '1px solid var(--line-separator)',
-            boxShadow: 'var(--shadow-overlay), inset 0 1px 0 var(--line-edge)',
+            width: '188px',
+            minWidth: '188px',
             color: 'var(--text-primary)',
           }}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 px-2 py-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-1" style={{ color: 'var(--text-secondary)' }}>
             Layer Tag
           </span>
           {[
@@ -478,37 +476,41 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             'Sound / Music',
             'Production',
             'Polish / Revision',
-          ].map((layer) => (
-            <button
-              key={layer}
-              type="button"
-              className="ds-row text-xs px-2 py-1.5 rounded flex items-center justify-between text-left"
-              style={
-                activeBlock?.annotationLayer === layer
-                  ? { background: 'var(--surface-selected)', color: 'var(--text-accent)' }
-                  : undefined
-              }
-              onClick={() => {
-                onAddAnnotationLayer?.(layer);
-                setIsLayersOpen(false);
-                onKeepFocus?.();
-              }}
-            >
-              <span>{layer}</span>
-            </button>
-          ))}
+          ].map((layer) => {
+            const isSelected = activeBlock?.annotationLayer === layer;
+            return (
+              <button
+                key={layer}
+                type="button"
+                aria-selected={isSelected}
+                className="ds-row w-full text-left"
+                style={isSelected ? { background: 'var(--surface-selected)', fontWeight: 'var(--weight-medium)' } : undefined}
+                onClick={() => {
+                  onAddAnnotationLayer?.(layer);
+                  setIsLayersOpen(false);
+                  onKeepFocus?.();
+                }}
+              >
+                <span className="ds-row__label">{layer}</span>
+              </button>
+            );
+          })}
           {activeBlock?.annotationLayer && (
-            <button
-              type="button"
-              className="ds-row text-xs px-2 py-1 rounded text-red-400 hover:text-red-300 mt-0.5"
-              onClick={() => {
-                onAddAnnotationLayer?.('');
-                setIsLayersOpen(false);
-                onKeepFocus?.();
-              }}
-            >
-              Clear Layer
-            </button>
+            <>
+              <div className="ds-menu__sep" />
+              <button
+                type="button"
+                className="ds-row w-full text-left"
+                style={{ color: 'var(--text-danger)' }}
+                onClick={() => {
+                  onAddAnnotationLayer?.('');
+                  setIsLayersOpen(false);
+                  onKeepFocus?.();
+                }}
+              >
+                <span className="ds-row__label">Clear Layer</span>
+              </button>
+            </>
           )}
         </div>
       )}
@@ -530,7 +532,7 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
           }}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+          <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
             Script Note / ਟਿੱਪਣੀ
           </span>
           <textarea
@@ -545,7 +547,8 @@ export const LeftFormattingToolbar: React.FC<LeftFormattingToolbarProps> = ({
             {activeBlock?.comment || activeBlock?.notes ? (
               <button
                 type="button"
-                className="text-xs text-red-400 hover:text-red-300"
+                className="text-xs"
+                style={{ color: 'var(--text-danger)' }}
                 onClick={() => {
                   onComment?.('');
                   setIsCommentOpen(false);

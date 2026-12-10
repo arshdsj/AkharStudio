@@ -22,15 +22,14 @@ export const StatusChip: React.FC<StatusChipProps> = ({
   currentPage = 1,
   showWordCount = true,
   onOpenHelp,
-  isKeyboardOpen = false,
-  keyboardHeight,
+  isKeyboardOpen: _isKeyboardOpen = false,
+  keyboardHeight: _keyboardHeight,
 }) => {
   return (
     <div
       className="fixed right-6 z-40 flex items-center gap-2.5 select-none"
       style={{
-        bottom: isKeyboardOpen ? `${(keyboardHeight || 296) + 12}px` : '1.5rem',
-        transition: 'bottom var(--dur-slow) var(--ease)',
+        bottom: '1.5rem',
         height: 'var(--h-lg)',
         padding: '0 var(--space-3)',
         borderRadius: '9999px',

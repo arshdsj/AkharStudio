@@ -9,9 +9,76 @@ import {
   ScreenplayBlock,
   ScreenplayStats,
   ContdSetting,
+  ProjectLanguage,
 } from '../../types/screenplay';
+import { detectScriptLanguage } from '../hindi/unicode';
 
 export const CURRENT_SCHEMA_VERSION = 1;
+export const DEFAULT_PROJECT_LANGUAGE: ProjectLanguage = 'pa-Guru';
+export type ShortInputMode = 'pa' | 'hi' | 'en';
+
+/**
+ * Maps canonical ProjectLanguage ('pa-Guru' | 'hi-Deva' | 'en') to short editor input mode.
+ */
+export function projectLanguageToInputMode(language: unknown): ShortInputMode {
+  const norm = normalizeProjectLanguage(language, DEFAULT_PROJECT_LANGUAGE);
+  if (norm === 'hi-Deva') return 'hi';
+  if (norm === 'en') return 'en';
+  return 'pa';
+}
+
+/**
+ * Maps short editor input mode or canonical ProjectLanguage to canonical ProjectLanguage.
+ */
+export function inputModeToProjectLanguage(
+  mode: ShortInputMode | ProjectLanguage | unknown
+): ProjectLanguage {
+  return normalizeProjectLanguage(mode, DEFAULT_PROJECT_LANGUAGE);
+}
+
+/**
+ * Type guard for canonical BCP-47 project writing-language identifiers.
+ */
+export function isValidProjectLanguage(raw: unknown): raw is ProjectLanguage {
+  return raw === 'pa-Guru' || raw === 'hi-Deva' || raw === 'en';
+}
+
+/**
+ * Pure language-normalization helper mapping legacy short codes and canonical
+ * BCP-47 identifiers to ProjectLanguage ('pa-Guru' | 'hi-Deva' | 'en').
+ */
+export function normalizeProjectLanguage(
+  raw: unknown,
+  fallback: ProjectLanguage = DEFAULT_PROJECT_LANGUAGE
+): ProjectLanguage {
+  if (raw === 'pa' || raw === 'pa-Guru') {
+    return 'pa-Guru';
+  }
+  if (raw === 'hi' || raw === 'hi-Deva') {
+    return 'hi-Deva';
+  }
+  if (raw === 'en') {
+    return 'en';
+  }
+  return fallback;
+}
+
+/**
+ * Infers a dominant writing language from existing draft block text without
+ * modifying any document content. Returns null if empty or genuinely mixed.
+ */
+function inferProjectLanguageFromDrafts(drafts: ScriptDraft[]): ProjectLanguage | null {
+  const combined = drafts
+    .flatMap((d) => d.blocks.map((b) => b.text))
+    .filter((t) => t.trim().length > 0)
+    .join(' ');
+  if (!combined) return null;
+  const detected = detectScriptLanguage(combined);
+  if (detected === 'pa') return 'pa-Guru';
+  if (detected === 'hi') return 'hi-Deva';
+  if (detected === 'en') return 'en';
+  return null;
+}
 
 /**
  * Migrates legacy ContdSetting values ('on', 'off', 'unasked', 'all') to modern non-overlapping values:
@@ -55,9 +122,12 @@ export function generateId(): string {
  * Create a fresh default project (MODEL-02, T-01)
  * Default document: project title "Template Script", ✧ Master Draft, title card, one focused empty Action block
  */
-export function createDefaultProject(): ScriptProject {
+export function createDefaultProject(
+  defaultLanguage: ProjectLanguage = DEFAULT_PROJECT_LANGUAGE
+): ScriptProject {
   const mainDraftId = generateId();
   const initialBlockId = generateId();
+  const resolvedLanguage = normalizeProjectLanguage(defaultLanguage, DEFAULT_PROJECT_LANGUAGE);
 
   const mainDraft: ScriptDraft = {
     id: mainDraftId,
@@ -88,7 +158,7 @@ export function createDefaultProject(): ScriptProject {
     settings: {
       paperSize: 'a4', // Default A4 with Letter available as alternative
       contdSetting: 'none', // Default none (no MORE / CONT'D markers)
-      language: 'pa',
+      language: resolvedLanguage,
       spellcheck: false, // Spellcheck off by default (DEC-020)
       showWordCount: true,
       highlightCharacters: {
@@ -388,10 +458,19 @@ export function validateScriptProject(data: unknown): ScriptProject {
     }
   }
 
-  // Migrate legacy ContdSetting values ('on', 'off', 'unasked') to modern non-overlapping values
+  // Migrate legacy ContdSetting values and normalize project writing language
   if (p.settings && typeof p.settings === 'object') {
     const s = p.settings as Record<string, unknown>;
     s.contdSetting = migrateContdSetting(s.contdSetting);
+    if (s.language === 'mixed') {
+      if (typeof s.legacyLanguage !== 'string') {
+        s.legacyLanguage = 'mixed';
+      }
+      const inferred = inferProjectLanguageFromDrafts(p.drafts as ScriptDraft[]);
+      s.language = inferred ?? DEFAULT_PROJECT_LANGUAGE;
+    } else {
+      s.language = normalizeProjectLanguage(s.language, DEFAULT_PROJECT_LANGUAGE);
+    }
   }
 
   return p as unknown as ScriptProject;

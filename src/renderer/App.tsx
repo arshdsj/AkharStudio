@@ -37,6 +37,7 @@ import {
   TitleMetadata,
   PaperSize,
   ContdSetting,
+  ProjectLanguage,
 } from '../types/screenplay';
 import { PaginationResult } from '../core/layout/paginationEngine';
 
@@ -48,6 +49,11 @@ import {
   getActiveDraft,
   updateProjectTitle,
   calculateScreenplayStats,
+  DEFAULT_PROJECT_LANGUAGE,
+  normalizeProjectLanguage,
+  projectLanguageToInputMode,
+  inputModeToProjectLanguage,
+  ShortInputMode,
 } from '../core/model/ProjectModel';
 import { exportToPlainText } from '../core/export/textExporter';
 import { exportToFountain } from '../core/export/fountainExporter';
@@ -56,10 +62,11 @@ import { exportProjectBundle, importProjectBundle } from '../core/storage/projec
 import { AboutModal } from './components/AboutModal';
 import { AccountModal } from './components/AccountModal';
 import { CloudAuthProvider, useCloudAuth } from './context/CloudAuthContext';
-import { CloudSyncProvider } from './context/CloudSyncContext';
+import { CloudSyncProvider, useCloudSync } from './context/CloudSyncContext';
 import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { InitialSyncModal } from './components/InitialSyncModal';
 import { CloseConfirmationModal } from './components/CloseConfirmationModal';
+import { ExitProgressOverlay } from './components/ExitProgressOverlay';
 import { CreateVersionModal } from './components/CreateVersionModal';
 import { SwitchVersionModal } from './components/SwitchVersionModal';
 import { RemoveVersionModal } from './components/RemoveVersionModal';
@@ -67,10 +74,19 @@ import { PasteConvertModal } from './components/PasteConvertModal';
 import { DirectPastePromptModal } from './components/DirectPastePromptModal';
 import { ExportPdfOptions, ExportSceneItem, ScopedExportOptions } from './components/ExportModal';
 import { extractScenes, filterDraftBySceneIds } from '../core/model/sceneManager';
+import {
+  getActiveDraftFromProject,
+  resolveAndPaginateExportDocument,
+} from '../core/export/exportPipeline';
+import { invalidateProjectThumbnailCache } from '../core/export/welcomeThumbnail';
 import { FindBar } from './components/FindBar';
 import { SearchState } from '../core/editor/searchPlugin';
 import { HighlightCharactersSetting } from '../types/screenplay';
 import { getStoredTheme, setTheme as applyAndSaveTheme, ThemeMode } from './utils/theme';
+import { applyHidePersistentHints } from './hooks/useHidePersistentHints';
+import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '../core/settings/settingsDefaults';
+import { AppSettings } from '../types/settings';
+import { SettingsModal } from './settings/SettingsWindowApp';
 import {
   PaginationEngineSetting,
   getStoredPaginationEngine,
@@ -81,9 +97,32 @@ import {
   saveProjectPagePosition,
   resolveTargetBlockForRestoration,
 } from './utils/lastPageStorage';
+import {
+  loadPersistedTabsState,
+  savePersistedTabsState,
+  PerProjectTabState,
+  PersistedTabsState,
+} from './utils/tabStorage';
+import { ProjectTabItem } from './components/ProjectTabs';
+
+interface TabSession {
+  project: ScriptProject;
+  projectSource: ProjectSource;
+  currentFilePath: string | null;
+  saveStatus: SaveStatus;
+  lastSavedRevision: number;
+  history: ScriptProject[];
+  future: ScriptProject[];
+  zoom: number;
+  scrollTop: number;
+  isTitlePageExpanded?: boolean;
+}
 
 export const AppContent: React.FC = () => {
   const { authState, user: cloudUser } = useCloudAuth();
+  const { status: cloudSyncStatus } = useCloudSync();
+  const cloudSyncStatusRef = useRef(cloudSyncStatus);
+  cloudSyncStatusRef.current = cloudSyncStatus;
   const prevAuthActorRef = useRef<string | null | undefined>(undefined);
   const [project, setProject] = useState<ScriptProject>(() => createDefaultProject());
   const [projectSource, setProjectSource] = useState<ProjectSource>('database');
@@ -106,6 +145,19 @@ export const AppContent: React.FC = () => {
   const [isCloseModalOpen, setIsCloseModalOpen] = useState<boolean>(false);
   const [isClosingSave, setIsClosingSave] = useState<boolean>(false);
   const [closeSaveError, setCloseSaveError] = useState<string | null>(null);
+  const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
+  const [exitProgress, setExitProgress] = useState<{ open: boolean; saving: boolean; syncing: boolean }>({
+    open: false,
+    saving: false,
+    syncing: false,
+  });
+
+  // Multi-project tab state
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [previousSession, setPreviousSession] = useState<PersistedTabsState | null>(null);
+  const tabSessionsRef = useRef<Record<string, TabSession>>({});
+  const openTabIdsRef = useRef<string[]>([]);
+  openTabIdsRef.current = openTabIds;
 
   // Script Version Management state (Stage 2)
   const [isCreateVersionModalOpen, setIsCreateVersionModalOpen] = useState<boolean>(false);
@@ -113,12 +165,67 @@ export const AppContent: React.FC = () => {
   const [pendingTargetVersionId, setPendingTargetVersionId] = useState<string | null>(null);
   const [draftToRemove, setDraftToRemove] = useState<ScriptDraft | null>(null);
 
-  // Application Theme state (Requirement 4)
+  // Application Theme & Settings Dialog state
   const [theme, setThemeState] = useState<ThemeMode>(() => getStoredTheme());
+  const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => DEFAULT_APP_SETTINGS);
+
+  const applySettingsSnapshot = useCallback((raw: unknown) => {
+    const next = normalizeAppSettings(raw);
+    setAppSettings(next);
+    applyHidePersistentHints(next.general.hidePersistentHints);
+    setDefaultProjectLanguage(next.general.defaultLanguage);
+    setShowWordCount(next.general.showWordCount);
+    setAutosaveEnabled(next.general.autosaveEnabled);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('akhar_show_word_count', String(next.general.showWordCount));
+      localStorage.setItem('akhar_autosave_enabled', String(next.general.autosaveEnabled));
+    }
+
+    const prefersLight =
+      next.general.matchSystem &&
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: light)').matches;
+    const effectiveTheme: ThemeMode = prefersLight
+      ? 'light'
+      : next.general.matchSystem && next.general.theme === 'light'
+      ? 'dark'
+      : next.general.theme;
+    setThemeState(applyAndSaveTheme(effectiveTheme));
+
+    setProject((prev) =>
+      prev.settings.paperSize === next.general.paperSize
+        ? prev
+        : { ...prev, settings: { ...prev.settings, paperSize: next.general.paperSize } }
+    );
+  }, []);
+
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+    if (!api?.getAllSettings) return;
+    let mounted = true;
+    api.getAllSettings().then((loaded) => {
+      if (mounted) applySettingsSnapshot(loaded);
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [applySettingsSnapshot]);
+
+  useEffect(() => {
+    if (!appSettings.general.matchSystem || typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = () => applySettingsSnapshot(appSettings);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [appSettings, applySettingsSnapshot]);
 
   // Welcome Screen & Launch state (Requirement 6 & 8)
   const [isWelcomeOpen, setIsWelcomeOpen] = useState<boolean>(true);
-  const [logoMode, setLogoMode] = useState<'en' | 'pa'>('pa');
+  const [defaultProjectLanguage, setDefaultProjectLanguage] = useState<ProjectLanguage>(
+    DEFAULT_PROJECT_LANGUAGE
+  );
 
   // UI state
   const [zoom, setZoom] = useState<number>(100);
@@ -138,11 +245,85 @@ export const AppContent: React.FC = () => {
   const [customDictionaryOpen, setCustomDictionaryOpen] = useState<boolean>(false);
   const [diagnosticModalOpen, setDiagnosticModalOpen] = useState<boolean>(false);
   const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState<boolean>(false);
-  const [measuredKeyboardHeight, setMeasuredKeyboardHeight] = useState<number>(280);
+  const [measuredKeyboardHeight, setMeasuredKeyboardHeight] = useState<number>(300);
+  const keyboardDockRef = useRef<HTMLDivElement>(null);
+  const [keyboardHorizontalOffset, setKeyboardHorizontalOffset] = useState<number>(0);
   const [isShiftHeld, setIsShiftHeld] = useState<boolean>(false);
   const [isAltOrCtrlHeld, setIsAltOrCtrlHeld] = useState<boolean>(false);
-  const [inputMode, setInputMode] = useState<'pa' | 'en'>('pa');
+  // Single source of truth for active project writing language
+  const activeProjectLanguage: ProjectLanguage = normalizeProjectLanguage(
+    project.settings.language,
+    DEFAULT_PROJECT_LANGUAGE
+  );
+  const inputMode: ShortInputMode = projectLanguageToInputMode(activeProjectLanguage);
+  const isEffectiveKeyboardOpen = virtualKeyboardOpen && inputMode !== 'en';
+
+  useEffect(() => {
+    const dockEl = keyboardDockRef.current;
+    if (!dockEl) return;
+
+    const updateAlignment = () => {
+      const dockRect = dockEl.getBoundingClientRect();
+      if (dockRect.width <= 0) return;
+      const paperEl = dockEl.parentElement?.querySelector('.screenplay-paper') as HTMLElement | null;
+      const dockCenterX = dockRect.left + dockRect.width / 2;
+      const targetCenterX = paperEl
+        ? paperEl.getBoundingClientRect().left + paperEl.getBoundingClientRect().width / 2
+        : dockCenterX;
+      const availableWidth = Math.max(0, dockRect.width - 16);
+      const kbWidth = Math.min(880, availableWidth);
+      const maxOffset = Math.max(0, (availableWidth - kbWidth) / 2);
+      const rawOffset = targetCenterX - dockCenterX;
+      const clampedOffset = Math.round(Math.max(-maxOffset, Math.min(maxOffset, rawOffset)));
+      setKeyboardHorizontalOffset((prev) => (prev === clampedOffset ? prev : clampedOffset));
+    };
+
+    updateAlignment();
+    window.addEventListener('resize', updateAlignment);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        updateAlignment();
+      });
+      ro.observe(dockEl);
+      const paperEl = dockEl.parentElement?.querySelector('.screenplay-paper');
+      if (paperEl) ro.observe(paperEl);
+      return () => {
+        window.removeEventListener('resize', updateAlignment);
+        ro.disconnect();
+      };
+    }
+
+    return () => {
+      window.removeEventListener('resize', updateAlignment);
+    };
+  }, [isEffectiveKeyboardOpen, zoom, project.settings.paperSize]);
+
+  const effectiveDockHeight = isEffectiveKeyboardOpen ? measuredKeyboardHeight + 16 : 0;
+  const brandingLanguage: ProjectLanguage = isWelcomeOpen
+    ? defaultProjectLanguage
+    : activeProjectLanguage;
   const [isTitlePageExpanded, setIsTitlePageExpanded] = useState<boolean>(false);
+  const savedScrollTopBeforeTitleRef = useRef<number>(0);
+
+  const handleToggleTitlePageExpand = useCallback(() => {
+    const activeId = projectRef.current?.id;
+    if (!activeId || !openTabIdsRef.current.includes(activeId)) {
+      return;
+    }
+    setIsTitlePageExpanded((prev) => {
+      if (!prev) {
+        savedScrollTopBeforeTitleRef.current = getCanvasScrollTop();
+        restoreCanvasScrollTop(0);
+        return true;
+      }
+      restoreCanvasScrollTop(savedScrollTopBeforeTitleRef.current);
+      requestAnimationFrame(() => {
+        editorRef.current?.focus();
+      });
+      return false;
+    });
+  }, []);
   const [formatPainterActive, setFormatPainterActive] = useState<boolean>(false);
   const [contdPrompt, setContdPrompt] = useState<{ isOpen: boolean; characterName: string }>({
     isOpen: false,
@@ -168,7 +349,7 @@ export const AppContent: React.FC = () => {
     getStoredPaginationEngine()
   );
   const isUnifiedPaginationActive = paginationEngine === 'unified';
-  const [isEditorFallback, setIsEditorFallback] = useState<boolean>(false);
+  const [, setIsEditorFallback] = useState<boolean>(false);
 
   const handlePaginationEngineChange = (engine: PaginationEngineSetting) => {
     setPaginationEngine(engine);
@@ -502,6 +683,7 @@ export const AppContent: React.FC = () => {
 
       try {
         await window.electronAPI.dbSaveProject(targetProj);
+        invalidateProjectThumbnailCache(targetProj.id);
         await recordSessionCheckpoint(targetProj);
         lastSavedRevisionRef.current = savingRevision;
         lastSavedTimeRef.current = Date.now();
@@ -544,14 +726,69 @@ export const AppContent: React.FC = () => {
     showToast(val ? 'Autosave enabled' : 'Autosave disabled (manual save required)');
   }, [showToast]);
 
+  // Single Source of Truth: Project writing language update + immediate DB/sync persistence
+  const handleProjectLanguageChange = useCallback(
+    async (nextModeOrLanguage: ShortInputMode | ProjectLanguage) => {
+      const nextLanguage = inputModeToProjectLanguage(nextModeOrLanguage);
+      const currentProj = projectRef.current;
+      if (currentProj.settings.language === nextLanguage) {
+        return;
+      }
+      const updatedProj: ScriptProject = {
+        ...currentProj,
+        settings: {
+          ...currentProj.settings,
+          language: nextLanguage,
+        },
+        revision: currentProj.revision + 1,
+      };
+      setProject(updatedProj);
+      projectRef.current = updatedProj;
+      if (openTabIdsRef.current.includes(updatedProj.id) && tabSessionsRef.current[updatedProj.id]) {
+        tabSessionsRef.current[updatedProj.id].project = updatedProj;
+      }
+      try {
+        await flushSave(updatedProj);
+      } catch (err) {
+        console.error('Failed to persist project language change:', err);
+      }
+    },
+    [flushSave]
+  );
+
+  const handleToggleInputMode = useCallback(() => {
+    const currentLang = normalizeProjectLanguage(
+      projectRef.current.settings.language,
+      DEFAULT_PROJECT_LANGUAGE
+    );
+    const nextLang: ProjectLanguage =
+      currentLang === 'pa-Guru' ? 'hi-Deva' : currentLang === 'hi-Deva' ? 'en' : 'pa-Guru';
+    void handleProjectLanguageChange(nextLang);
+  }, [handleProjectLanguageChange]);
+
+  const handleDefaultProjectLanguageChange = useCallback(
+    async (language: ProjectLanguage): Promise<boolean> => {
+      if (window.electronAPI?.setDefaultProjectLanguage) {
+        const persisted = await window.electronAPI.setDefaultProjectLanguage(language);
+        setDefaultProjectLanguage(normalizeProjectLanguage(persisted, DEFAULT_PROJECT_LANGUAGE));
+        return true;
+      }
+      setDefaultProjectLanguage(normalizeProjectLanguage(language, DEFAULT_PROJECT_LANGUAGE));
+      return true;
+    },
+    []
+  );
+
   // 1. Startup: Check for recovery snapshot & load recent projects (Stage 1.C)
   useEffect(() => {
     async function init() {
       if (window.electronAPI) {
         try {
-          if (window.electronAPI.getLaunchLogoMode) {
-            const mode = await window.electronAPI.getLaunchLogoMode();
-            if (mode) setLogoMode(mode);
+          if (window.electronAPI.getDefaultProjectLanguage) {
+            const defLang = await window.electronAPI.getDefaultProjectLanguage();
+            if (defLang) {
+              setDefaultProjectLanguage(normalizeProjectLanguage(defLang, DEFAULT_PROJECT_LANGUAGE));
+            }
           }
 
           // Check for interrupted crash session checkpoint first
@@ -577,6 +814,34 @@ export const AppContent: React.FC = () => {
           const recents = await window.electronAPI.getRecentProjects();
           setRecentProjects(recents);
 
+          // Inspect previous workspace session for explicit Welcome Screen restoration
+          // (Do not auto-open previous tabs when launching or opening an individual project)
+          const persisted = loadPersistedTabsState();
+          if (persisted.openProjectIds.length > 0 && window.electronAPI.dbGetProject) {
+            const validIds: string[] = [];
+            for (const pid of persisted.openProjectIds) {
+              try {
+                const loaded = await window.electronAPI.dbGetProject(pid);
+                if (loaded) {
+                  validIds.push(pid);
+                }
+              } catch {
+                // Skip inaccessible or deleted projects
+              }
+            }
+            if (validIds.length > 0) {
+              const validActiveId =
+                persisted.activeProjectId && validIds.includes(persisted.activeProjectId)
+                  ? persisted.activeProjectId
+                  : validIds[0];
+              setPreviousSession({
+                openProjectIds: validIds,
+                activeProjectId: validActiveId,
+                perProjectState: persisted.perProjectState,
+              });
+            }
+          }
+
           // Phase 3 Persistence Hardening: Reconcile and migrate global custom dictionary
           await globalCustomDict.syncWithDatabase();
         } catch (err) {
@@ -587,16 +852,149 @@ export const AppContent: React.FC = () => {
     init();
   }, []);
 
-  // Intercept native close requests for close confirmation dialogue (Stage 1.D)
+  // Intercept close / quit requests with origin-aware behaviour:
+  // - window-close (macOS red traffic light / Windows close X): show confirmation only when unsaved changes exist
+  // - keyboard-quit (Cmd+Q / Alt+F4): exit without confirmation; if saving or syncing is active, show loading screen until complete
   useEffect(() => {
-    if (window.electronAPI?.onRequestClose) {
-      const unsubscribe = window.electronAPI.onRequestClose(() => {
-        setCloseSaveError(null);
-        setIsCloseModalOpen(true);
+    if (!window.electronAPI?.onRequestClose) return;
+
+    const waitForInFlightSave = async () => {
+      const deadline = Date.now() + 10000;
+      while (isSavingInProgressRef.current && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (autosaveEnabledRef.current && saveStatusRef.current === 'dirty') {
+        try {
+          await flushSave();
+        } catch {
+          // Local save error should not deadlock quit
+        }
+      }
+    };
+
+    const waitForActiveSync = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      const initial = await window.electronAPI?.syncGetStatus?.().catch(() => null);
+      if (initial && (!initial.isSyncing || initial.isOffline)) {
+        return;
+      }
+      if (!initial && (!cloudSyncStatusRef.current.isSyncing || cloudSyncStatusRef.current.isOffline)) {
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let pollTimer: NodeJS.Timeout | null = null;
+        let timeoutTimer: NodeJS.Timeout | null = null;
+        let unsub: (() => void) | undefined;
+
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (pollTimer) clearInterval(pollTimer);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          if (unsub) unsub();
+          resolve();
+        };
+
+        if (window.electronAPI?.onSyncStatusChanged) {
+          unsub = window.electronAPI.onSyncStatusChanged((status) => {
+            if (!status.isSyncing || status.isOffline) {
+              finish();
+            }
+          });
+        }
+
+        pollTimer = setInterval(async () => {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            finish();
+            return;
+          }
+          try {
+            const rep = await window.electronAPI?.syncGetStatus?.();
+            if (!rep || !rep.isSyncing || rep.isOffline) {
+              finish();
+            }
+          } catch {
+            finish();
+          }
+        }, 400);
+
+        // Bounded safety timeout matching sync manager's remote timeout so offline/stalled sync never hangs exit forever
+        timeoutTimer = setTimeout(finish, 20000);
       });
-      return unsubscribe;
-    }
-  }, []);
+    };
+
+    const unsubscribe = window.electronAPI.onRequestClose(async (payload) => {
+      const origin = payload?.origin ?? 'window-close';
+
+      if (origin === 'window-close') {
+        const hasOtherUnsavedTabs = Object.entries(tabSessionsRef.current).some(
+          ([id, sess]) =>
+            id !== projectRef.current.id &&
+            (sess.saveStatus === 'dirty' || sess.saveStatus === 'error' || sess.saveStatus === 'saving')
+        );
+        const activeUnsaved =
+          saveStatusRef.current === 'dirty' ||
+          saveStatusRef.current === 'error' ||
+          saveStatusRef.current === 'saving' ||
+          (!autosaveEnabledRef.current && saveStatusRef.current !== 'clean');
+
+        if (activeUnsaved || hasOtherUnsavedTabs) {
+          setPendingCloseTabId(null);
+          setCloseSaveError(null);
+          setIsCloseModalOpen(true);
+        } else {
+          await window.electronAPI?.confirmQuit?.();
+        }
+        return;
+      }
+
+      // origin === 'keyboard-quit' (Cmd+Q / Alt+F4): never show confirmation warning
+      const saveActive =
+        isSavingInProgressRef.current ||
+        saveStatusRef.current === 'saving' ||
+        (autosaveEnabledRef.current && saveStatusRef.current === 'dirty');
+
+      const syncReport = await window.electronAPI?.syncGetStatus?.().catch(() => null);
+      const isOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        Boolean(syncReport?.isOffline ?? cloudSyncStatusRef.current.isOffline);
+      const syncActive =
+        !isOffline && Boolean(syncReport?.isSyncing ?? cloudSyncStatusRef.current.isSyncing);
+
+      if (!saveActive && !syncActive) {
+        await window.electronAPI?.confirmQuit?.();
+        return;
+      }
+
+      setExitProgress({ open: true, saving: saveActive, syncing: syncActive });
+
+      if (saveActive) {
+        await waitForInFlightSave();
+        const postSaveSync = await window.electronAPI?.syncGetStatus?.().catch(() => null);
+        const postOffline =
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          Boolean(postSaveSync?.isOffline ?? cloudSyncStatusRef.current.isOffline);
+        const postSyncActive =
+          !postOffline && Boolean(postSaveSync?.isSyncing ?? cloudSyncStatusRef.current.isSyncing);
+
+        if (postSyncActive) {
+          setExitProgress({ open: true, saving: false, syncing: true });
+          await waitForActiveSync();
+        }
+      } else if (syncActive) {
+        await waitForActiveSync();
+      }
+
+      setExitProgress({ open: false, saving: false, syncing: false });
+      await window.electronAPI?.confirmQuit?.();
+    });
+
+    return unsubscribe;
+  }, [flushSave]);
 
   // Update window title on project title change
   useEffect(() => {
@@ -658,6 +1056,7 @@ export const AppContent: React.FC = () => {
       setSaveStatus('saving');
       // Direct database save (Requirement 1: Database is single source of truth)
       await window.electronAPI.dbSaveProject(project);
+      invalidateProjectThumbnailCache(project.id);
       setSaveStatus('clean');
       setLastSavedAt(Date.now());
       const recents = await window.electronAPI.getRecentProjects();
@@ -678,17 +1077,344 @@ export const AppContent: React.FC = () => {
     }
   }, [project]);
 
+  const getCanvasScrollTop = (): number => {
+    const el = document.querySelector<HTMLElement>('.screenplay-canvas-scroller');
+    return el ? el.scrollTop : 0;
+  };
+
+  const restoreCanvasScrollTop = (scrollTop: number) => {
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>('.screenplay-canvas-scroller');
+      if (el) el.scrollTop = scrollTop;
+    });
+  };
+
+  const persistTabs = useCallback((ids: string[], activeId: string | null) => {
+    const perProjectState: Record<string, PerProjectTabState> = {};
+    for (const id of ids) {
+      if (id === projectRef.current.id) {
+        perProjectState[id] = {
+          activeDraftId: projectRef.current.activeDraftId,
+          scrollTop: getCanvasScrollTop(),
+          zoom,
+        };
+      } else {
+        const sess = tabSessionsRef.current[id];
+        if (sess) {
+          perProjectState[id] = {
+            activeDraftId: sess.project.activeDraftId,
+            scrollTop: sess.scrollTop,
+            zoom: sess.zoom,
+          };
+        }
+      }
+    }
+    savePersistedTabsState({
+      openProjectIds: ids,
+      activeProjectId: activeId,
+      perProjectState,
+    });
+  }, [zoom]);
+
+  const syncActiveIntoSession = useCallback(() => {
+    const cur = projectRef.current;
+    if (!cur?.id || !openTabIdsRef.current.includes(cur.id)) return;
+    tabSessionsRef.current[cur.id] = {
+      project: cur,
+      projectSource,
+      currentFilePath,
+      saveStatus: saveStatusRef.current,
+      lastSavedRevision: lastSavedRevisionRef.current,
+      history,
+      future,
+      zoom,
+      scrollTop: getCanvasScrollTop(),
+      isTitlePageExpanded,
+    };
+  }, [projectSource, currentFilePath, history, future, zoom, isTitlePageExpanded]);
+
+  const activateOrAddProjectTab = useCallback(
+    (
+      targetProject: ScriptProject,
+      options?: { source?: ProjectSource; filePath?: string | null }
+    ) => {
+      const existingIds = openTabIdsRef.current;
+      // Save current active tab's state before switching
+      if (existingIds.includes(projectRef.current.id) && projectRef.current.id !== targetProject.id) {
+        syncActiveIntoSession();
+      }
+
+      // If already open in a tab, switch to it without duplicating or losing state
+      if (existingIds.includes(targetProject.id)) {
+        if (projectRef.current.id !== targetProject.id) {
+          const sess = tabSessionsRef.current[targetProject.id];
+          if (sess) {
+            setProject(sess.project);
+            setProjectSource(sess.projectSource);
+            setCurrentFilePath(sess.currentFilePath);
+            setSaveStatus(sess.saveStatus);
+            lastSavedRevisionRef.current = sess.lastSavedRevision;
+            setHistory(sess.history);
+            setFuture(sess.future);
+            setZoom(sess.zoom);
+            setIsTitlePageExpanded(Boolean(sess.isTitlePageExpanded));
+            restoreCanvasScrollTop(sess.scrollTop);
+          }
+        }
+        setIsWelcomeOpen(false);
+        persistTabs(existingIds, targetProject.id);
+        return;
+      }
+
+      // Otherwise add a new tab at the right end and activate it
+      const persisted = loadPersistedTabsState().perProjectState[targetProject.id];
+      const nextZoom = typeof persisted?.zoom === 'number' ? persisted.zoom : 100;
+      const nextScrollTop = typeof persisted?.scrollTop === 'number' ? persisted.scrollTop : 0;
+      const validDraftId =
+        persisted?.activeDraftId && targetProject.drafts.some((d) => d.id === persisted.activeDraftId)
+          ? persisted.activeDraftId
+          : targetProject.activeDraftId;
+      const projReady =
+        validDraftId !== targetProject.activeDraftId
+          ? { ...targetProject, activeDraftId: validDraftId }
+          : targetProject;
+
+      const newSession: TabSession = {
+        project: projReady,
+        projectSource: options?.source ?? 'database',
+        currentFilePath: options?.filePath ?? null,
+        saveStatus: 'clean',
+        lastSavedRevision: projReady.revision,
+        history: [],
+        future: [],
+        zoom: nextZoom,
+        scrollTop: nextScrollTop,
+      };
+      tabSessionsRef.current[projReady.id] = newSession;
+
+      const nextIds = [...existingIds, projReady.id];
+      setOpenTabIds(nextIds);
+      setProject(projReady);
+      setProjectSource(newSession.projectSource);
+      setCurrentFilePath(newSession.currentFilePath);
+      setSaveStatus('clean');
+      lastSavedRevisionRef.current = projReady.revision;
+      setHistory([]);
+      setFuture([]);
+      setZoom(nextZoom);
+      restoreCanvasScrollTop(nextScrollTop);
+      setIsWelcomeOpen(false);
+      persistTabs(nextIds, projReady.id);
+    },
+    [syncActiveIntoSession, persistTabs]
+  );
+
+  const handleSelectProjectTab = useCallback(
+    async (pid: string) => {
+      if (pid === projectRef.current.id) return;
+      if (autosaveEnabledRef.current && saveStatusRef.current === 'dirty') {
+        await flushSave();
+      }
+      syncActiveIntoSession();
+      const sess = tabSessionsRef.current[pid];
+      if (!sess) return;
+
+      setProject(sess.project);
+      setProjectSource(sess.projectSource);
+      setCurrentFilePath(sess.currentFilePath);
+      setSaveStatus(sess.saveStatus);
+      lastSavedRevisionRef.current = sess.lastSavedRevision;
+      setHistory(sess.history);
+      setFuture(sess.future);
+      setZoom(sess.zoom);
+      setIsTitlePageExpanded(Boolean(sess.isTitlePageExpanded));
+      restoreCanvasScrollTop(sess.scrollTop);
+      persistTabs(openTabIdsRef.current, pid);
+    },
+    [flushSave, syncActiveIntoSession, persistTabs]
+  );
+
+  const performCloseTab = useCallback(
+    (pid: string) => {
+      const currentIds = openTabIdsRef.current;
+      const idx = currentIds.indexOf(pid);
+      if (idx < 0) return;
+
+      const nextIds = currentIds.filter((id) => id !== pid);
+      delete tabSessionsRef.current[pid];
+      setOpenTabIds(nextIds);
+
+      if (nextIds.length === 0) {
+        setIsWelcomeOpen(true);
+        persistTabs([], null);
+        return;
+      }
+
+      if (pid === projectRef.current.id) {
+        const nextActiveId = nextIds[idx] ?? nextIds[idx - 1];
+        const sess = tabSessionsRef.current[nextActiveId];
+        if (sess) {
+          setProject(sess.project);
+          setProjectSource(sess.projectSource);
+          setCurrentFilePath(sess.currentFilePath);
+          setSaveStatus(sess.saveStatus);
+          lastSavedRevisionRef.current = sess.lastSavedRevision;
+          setHistory(sess.history);
+          setFuture(sess.future);
+          setZoom(sess.zoom);
+          restoreCanvasScrollTop(sess.scrollTop);
+        }
+        persistTabs(nextIds, nextActiveId);
+      } else {
+        persistTabs(nextIds, projectRef.current.id);
+      }
+    },
+    [persistTabs]
+  );
+
+  const handleCloseProjectTab = useCallback(
+    async (pid: string) => {
+      const isTargetActive = pid === projectRef.current.id;
+      const targetSaveStatus = isTargetActive
+        ? saveStatusRef.current
+        : tabSessionsRef.current[pid]?.saveStatus ?? 'clean';
+      const targetProject = isTargetActive
+        ? projectRef.current
+        : tabSessionsRef.current[pid]?.project;
+
+      if (targetSaveStatus === 'dirty' && targetProject) {
+        if (autosaveEnabledRef.current) {
+          await flushSave(targetProject);
+          performCloseTab(pid);
+          return;
+        }
+        setCloseSaveError(null);
+        setPendingCloseTabId(pid);
+        setIsCloseModalOpen(true);
+        return;
+      }
+
+      performCloseTab(pid);
+    },
+    [flushSave, performCloseTab]
+  );
+
+  const handleCloseOtherProjectTabs = useCallback(
+    async (pid: string) => {
+      if (pid !== projectRef.current.id) {
+        await handleSelectProjectTab(pid);
+      }
+      const others = openTabIdsRef.current.filter((id) => id !== pid);
+      for (const otherId of others) {
+        await handleCloseProjectTab(otherId);
+      }
+    },
+    [handleSelectProjectTab, handleCloseProjectTab]
+  );
+
+  const handleCloseProjectTabsToRight = useCallback(
+    async (pid: string) => {
+      const ids = openTabIdsRef.current;
+      const i = ids.indexOf(pid);
+      if (i < 0) return;
+      const toRight = ids.slice(i + 1);
+      for (const rightId of toRight) {
+        await handleCloseProjectTab(rightId);
+      }
+    },
+    [handleCloseProjectTab]
+  );
+
+  const handleReorderProjectTabs = useCallback(
+    (newIds: string[]) => {
+      setOpenTabIds(newIds);
+      persistTabs(newIds, projectRef.current.id);
+    },
+    [persistTabs]
+  );
+
+  const handleShowProjectInProjects = useCallback(() => {
+    setIsWelcomeOpen(true);
+  }, []);
+
+  const handleRestorePreviousSession = useCallback(async () => {
+    if (!previousSession || previousSession.openProjectIds.length < 2) return;
+
+    // Preserve any active in-memory tab edits before restoring
+    if (openTabIdsRef.current.includes(projectRef.current.id)) {
+      syncActiveIntoSession();
+    }
+
+    const restoredIds: string[] = [];
+    for (const pid of previousSession.openProjectIds) {
+      if (restoredIds.includes(pid)) continue;
+      // Reuse existing in-memory session if this project is already open (avoid duplicates or losing edits)
+      if (tabSessionsRef.current[pid]) {
+        restoredIds.push(pid);
+        continue;
+      }
+      if (!window.electronAPI?.dbGetProject) continue;
+      try {
+        const loaded = await window.electronAPI.dbGetProject(pid);
+        if (!loaded) continue;
+        const perState = previousSession.perProjectState[pid];
+        const validDraftId =
+          perState?.activeDraftId && loaded.drafts.some((d) => d.id === perState.activeDraftId)
+            ? perState.activeDraftId
+            : loaded.activeDraftId;
+        const projWithDraft =
+          validDraftId !== loaded.activeDraftId ? { ...loaded, activeDraftId: validDraftId } : loaded;
+
+        tabSessionsRef.current[pid] = {
+          project: projWithDraft,
+          projectSource: 'database',
+          currentFilePath: null,
+          saveStatus: 'clean',
+          lastSavedRevision: projWithDraft.revision,
+          history: [],
+          future: [],
+          zoom: typeof perState?.zoom === 'number' ? perState.zoom : 100,
+          scrollTop: typeof perState?.scrollTop === 'number' ? perState.scrollTop : 0,
+        };
+        restoredIds.push(pid);
+      } catch {
+        // Skip deleted or inaccessible project
+      }
+    }
+
+    if (restoredIds.length === 0) {
+      setPreviousSession(null);
+      return;
+    }
+
+    const targetActiveId =
+      previousSession.activeProjectId && restoredIds.includes(previousSession.activeProjectId)
+        ? previousSession.activeProjectId
+        : restoredIds[0];
+
+    const activeSession = tabSessionsRef.current[targetActiveId];
+    setOpenTabIds(restoredIds);
+    if (activeSession) {
+      setProject(activeSession.project);
+      setProjectSource(activeSession.projectSource);
+      setCurrentFilePath(activeSession.currentFilePath);
+      setSaveStatus(activeSession.saveStatus);
+      lastSavedRevisionRef.current = activeSession.lastSavedRevision;
+      setHistory(activeSession.history);
+      setFuture(activeSession.future);
+      setZoom(activeSession.zoom);
+      restoreCanvasScrollTop(activeSession.scrollTop);
+    }
+    setPreviousSession(null);
+    setIsWelcomeOpen(false);
+    persistTabs(restoredIds, targetActiveId);
+  }, [previousSession, syncActiveIntoSession, persistTabs]);
+
   const handleNewProject = useCallback(async () => {
     if (window.electronAPI?.dbCreateProject) {
       try {
         const newProj = await window.electronAPI.dbCreateProject();
-        setHistory([]);
-        setFuture([]);
-        setProject(newProj);
-        setProjectSource('database');
-        setCurrentFilePath(null);
-        setSaveStatus('clean');
-        setIsWelcomeOpen(false);
+        activateOrAddProjectTab(newProj, { source: 'database', filePath: null });
         const recents = await window.electronAPI.getRecentProjects();
         setRecentProjects(recents);
         return;
@@ -697,35 +1423,23 @@ export const AppContent: React.FC = () => {
       }
     }
 
-    const newProj = createDefaultProject();
-    setHistory([]);
-    setFuture([]);
-    setProject(newProj);
-    setProjectSource('database');
-    setCurrentFilePath(null);
-    setSaveStatus('clean');
-    setIsWelcomeOpen(false);
-  }, []);
+    const newProj = createDefaultProject(defaultProjectLanguage);
+    activateOrAddProjectTab(newProj, { source: 'database', filePath: null });
+  }, [activateOrAddProjectTab, defaultProjectLanguage]);
 
   const handleOpenFile = useCallback(async () => {
     if (!window.electronAPI) return;
     try {
       const result = await window.electronAPI.openFileDialog();
       if (result) {
-        setHistory([]);
-        setFuture([]);
-        setProject(result.project);
-        setCurrentFilePath(null);
-        setProjectSource('database');
-        setSaveStatus('clean');
-        setIsWelcomeOpen(false);
+        activateOrAddProjectTab(result.project, { source: 'database', filePath: null });
         const recents = await window.electronAPI.getRecentProjects();
         setRecentProjects(recents);
       }
     } catch (err) {
       alert(`Unable to open project: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, []);
+  }, [activateOrAddProjectTab]);
 
   const handleOpenRecent = useCallback(async (recentItem: RecentProject | string) => {
     if (!window.electronAPI) return;
@@ -733,13 +1447,7 @@ export const AppContent: React.FC = () => {
       if (typeof recentItem === 'string') {
         const result = await window.electronAPI.openRecentFile(recentItem);
         if (result) {
-          setHistory([]);
-          setFuture([]);
-          setProject(result.project);
-          setCurrentFilePath(null);
-          setProjectSource('database');
-          setSaveStatus('clean');
-          setIsWelcomeOpen(false);
+          activateOrAddProjectTab(result.project, { source: 'database', filePath: null });
           const recents = await window.electronAPI.getRecentProjects();
           setRecentProjects(recents);
         }
@@ -747,15 +1455,15 @@ export const AppContent: React.FC = () => {
       }
 
       if (recentItem.id) {
+        // If already open in a tab, switch directly to it without reloading from DB
+        if (openTabIdsRef.current.includes(recentItem.id)) {
+          await handleSelectProjectTab(recentItem.id);
+          setIsWelcomeOpen(false);
+          return;
+        }
         const loaded = await window.electronAPI.dbGetProject(recentItem.id);
         if (loaded) {
-          setHistory([]);
-          setFuture([]);
-          setProject(loaded);
-          setCurrentFilePath(null);
-          setProjectSource('database');
-          setSaveStatus('clean');
-          setIsWelcomeOpen(false);
+          activateOrAddProjectTab(loaded, { source: 'database', filePath: null });
           return;
         }
       }
@@ -763,13 +1471,7 @@ export const AppContent: React.FC = () => {
       if (recentItem.filePath) {
         const result = await window.electronAPI.openRecentFile(recentItem.filePath);
         if (result) {
-          setHistory([]);
-          setFuture([]);
-          setProject(result.project);
-          setCurrentFilePath(null);
-          setProjectSource('database');
-          setSaveStatus('clean');
-          setIsWelcomeOpen(false);
+          activateOrAddProjectTab(result.project, { source: 'database', filePath: null });
           const recents = await window.electronAPI.getRecentProjects();
           setRecentProjects(recents);
         }
@@ -777,7 +1479,7 @@ export const AppContent: React.FC = () => {
     } catch (err) {
       alert(`Unable to open project: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, []);
+  }, [activateOrAddProjectTab, handleSelectProjectTab]);
 
   const handleExportDatabaseBackup = useCallback(async () => {
     if (!window.electronAPI?.exportDatabaseBackupDialog) return;
@@ -821,6 +1523,7 @@ export const AppContent: React.FC = () => {
         else if (action === 'export-db-backup') handleExportDatabaseBackup();
         else if (action === 'import-db-backup') handleRestoreDatabaseBackup();
         else if (action === 'about') setAboutModalOpen(true);
+        else if (action === 'settings') setSettingsModalOpen(true);
       });
       return unsubscribe;
     }
@@ -972,6 +1675,9 @@ export const AppContent: React.FC = () => {
       } else if (mod && e.key === 'f') {
         e.preventDefault();
         handleOpenSearch();
+      } else if (mod && e.key === ',') {
+        e.preventDefault();
+        setSettingsModalOpen(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -1003,10 +1709,12 @@ export const AppContent: React.FC = () => {
 
   // Title changes
   const handleTitleChange = (newTitle: string) => {
+    invalidateProjectThumbnailCache(project.id);
     commitProjectChange(updateProjectTitle(project, newTitle));
   };
 
   const handleMetadataChange = (newMeta: TitleMetadata) => {
+    invalidateProjectThumbnailCache(project.id);
     commitProjectChange({
       ...project,
       title: newMeta.title,
@@ -1242,25 +1950,74 @@ export const AppContent: React.FC = () => {
     showToast('Recovery checkpoint discarded');
   };
 
-  // Close confirmation actions (Stage 1.D, 1.E)
+  // Persist active draft / zoom changes for the active tab
+  useEffect(() => {
+    if (openTabIds.includes(project.id)) {
+      persistTabs(openTabIds, project.id);
+    }
+  }, [openTabIds, project.id, project.activeDraftId, zoom, persistTabs]);
+
+  // Derived project tab items for HeaderRow1
+  const openProjectTabs: ProjectTabItem[] = useMemo(() => {
+    return openTabIds
+      .map((id): ProjectTabItem | null => {
+        const p = id === project.id ? project : tabSessionsRef.current[id]?.project;
+        if (!p) return null;
+        const activeVer = p.drafts.find((d) => d.id === p.activeDraftId);
+        return {
+          id: p.id,
+          title: p.title,
+          activeVersionName: activeVer && !activeVer.isMain ? activeVer.name : undefined,
+        };
+      })
+      .filter((item): item is ProjectTabItem => item !== null);
+  }, [openTabIds, project]);
+
+  // Close confirmation actions (Stage 1.D, 1.E, plus per-tab close)
   const handleConfirmClose = useCallback(async () => {
     setIsCloseModalOpen(false);
+    if (pendingCloseTabId) {
+      const pid = pendingCloseTabId;
+      setPendingCloseTabId(null);
+      performCloseTab(pid);
+      return;
+    }
     if (window.electronAPI?.confirmQuit) {
       await window.electronAPI.confirmQuit();
     }
-  }, []);
+  }, [pendingCloseTabId, performCloseTab]);
 
   const handleCloseWithoutSaving = useCallback(async () => {
     setIsCloseModalOpen(false);
+    if (pendingCloseTabId) {
+      const pid = pendingCloseTabId;
+      setPendingCloseTabId(null);
+      performCloseTab(pid);
+      return;
+    }
     if (window.electronAPI?.confirmQuit) {
       await window.electronAPI.confirmQuit({ forceQuit: true });
     }
-  }, []);
+  }, [pendingCloseTabId, performCloseTab]);
 
   const handleSaveAndClose = useCallback(async () => {
     setIsClosingSave(true);
     setCloseSaveError(null);
     try {
+      if (pendingCloseTabId) {
+        const pid = pendingCloseTabId;
+        const targetProj =
+          pid === projectRef.current.id
+            ? projectRef.current
+            : tabSessionsRef.current[pid]?.project;
+        if (targetProj) {
+          await flushSave(targetProj);
+        }
+        setPendingCloseTabId(null);
+        setIsCloseModalOpen(false);
+        performCloseTab(pid);
+        return;
+      }
       await flushSave();
       if (window.electronAPI?.confirmQuit) {
         await window.electronAPI.confirmQuit();
@@ -1271,7 +2028,7 @@ export const AppContent: React.FC = () => {
     } finally {
       setIsClosingSave(false);
     }
-  }, [flushSave]);
+  }, [pendingCloseTabId, flushSave, performCloseTab]);
 
   // Export handlers (EXPORT-01, EXPORT-02, STORE-02)
   const handleExportPdf = async (options: ExportPdfOptions) => {
@@ -1283,46 +2040,44 @@ export const AppContent: React.FC = () => {
       // Immutable snapshot of project (EXPORT-01)
       const snapshot: ScriptProject = JSON.parse(JSON.stringify(project));
 
-      let customDraft: ScriptDraft | undefined;
-      let pageRanges: string | undefined;
+      const resolved =
+        options.resolvedExport ??
+        (await resolveAndPaginateExportDocument({
+          project: snapshot,
+          paperSize: options.paperSize,
+          exportArea: options.exportArea,
+          includeTitlePage: options.includeTitlePage,
+          preserveCharacterHighlights: options.preserveCharacterHighlights,
+          selectedSceneIds: options.selectedSceneIds,
+          highlightedBlocks: options.highlightedBlocks,
+          pageRange: options.pageRange,
+        }));
 
-      if (options.exportArea === 'highlighted_text' && options.highlightedBlocks) {
-        customDraft = {
-          id: 'draft_selection',
-          name: 'Selected Excerpt',
-          isMain: false,
-          createdAt: new Date().toISOString(),
-          modifiedAt: new Date().toISOString(),
-          blocks: options.highlightedBlocks,
-        };
-      } else if (options.exportArea === 'selected_scenes') {
-        const snapshotDraft = getActiveDraft(snapshot);
-        const filtered = filterDraftBySceneIds(snapshotDraft, options.selectedSceneIds || []);
-        if (filtered.selectedSceneCount === 0 || filtered.draft.blocks.length === 0) {
-          alert('Please select at least one valid scene to export.');
-          return;
-        }
-        customDraft = filtered.draft;
-      } else if (options.exportArea === 'selected_pages' && options.pageRange) {
-        pageRanges = `${options.pageRange.from}-${options.pageRange.to}`;
+      if (
+        options.exportArea === 'selected_scenes' &&
+        (resolved.selectedSceneCount === 0 || resolved.draft.blocks.length === 0)
+      ) {
+        alert('Please select at least one valid scene to export.');
+        return;
       }
+
+      const activeSnapshotDraft = getActiveDraftFromProject(snapshot);
+      const customDraft =
+        resolved.draft !== activeSnapshotDraft &&
+        (options.exportArea === 'selected_scenes' || options.exportArea === 'highlighted_text')
+          ? resolved.draft
+          : undefined;
 
       const res = await window.electronAPI.exportPdf({
         project: snapshot,
-        paperSize: options.paperSize,
-        includeTitlePage: options.includeTitlePage,
-        exportArea: options.exportArea,
-        pageRanges,
+        paperSize: resolved.paperSize,
+        includeTitlePage: resolved.includeTitlePage,
+        exportArea: resolved.exportArea,
+        pageRanges: resolved.pageRanges,
         customDraft,
         password: options.password,
-        preserveCharacterHighlights: options.preserveCharacterHighlights,
-        useUnifiedPagination: isUnifiedPaginationActive && !isEditorFallback,
-        paginationResult:
-          options.exportArea !== 'selected_scenes' &&
-          !customDraft &&
-          options.paperSize === project.settings.paperSize
-            ? lastPaginationResultRef.current || undefined
-            : undefined,
+        preserveCharacterHighlights: resolved.preserveCharacterHighlights,
+        paginationResult: resolved.paginationResult || undefined,
       });
       if (res.success) {
         console.log('PDF exported successfully to:', res.filePath);
@@ -1507,11 +2262,18 @@ export const AppContent: React.FC = () => {
         const activeDr = getActiveDraft(targetProj);
 
         if (format === 'pdf') {
-          const res = await window.electronAPI.exportPdf({
+          const resolved = await resolveAndPaginateExportDocument({
             project: targetProj,
             paperSize: targetProj.settings?.paperSize || 'a4',
-            includeTitlePage: true,
             exportArea: 'entire_script',
+            includeTitlePage: true,
+          });
+          const res = await window.electronAPI.exportPdf({
+            project: targetProj,
+            paperSize: resolved.paperSize,
+            includeTitlePage: resolved.includeTitlePage,
+            exportArea: resolved.exportArea,
+            paginationResult: resolved.paginationResult || undefined,
           });
           if (res?.success) {
             showToast(`Exported "${title}" to PDF`);
@@ -1578,6 +2340,36 @@ export const AppContent: React.FC = () => {
 
       try {
         await window.electronAPI.deleteProject(rec.id, rec.filePath);
+        invalidateProjectThumbnailCache(rec.id);
+
+        // Remove deleted project from previousSession & persisted tab metadata so count never goes stale
+        setPreviousSession((prev) => {
+          if (!prev || !prev.openProjectIds.includes(rec.id)) return prev;
+          const remaining = prev.openProjectIds.filter((id) => id !== rec.id);
+          if (remaining.length === 0) return null;
+          const nextPerState = { ...prev.perProjectState };
+          delete nextPerState[rec.id];
+          return {
+            openProjectIds: remaining,
+            activeProjectId:
+              prev.activeProjectId === rec.id ? remaining[0] : prev.activeProjectId,
+            perProjectState: nextPerState,
+          };
+        });
+        const persisted = loadPersistedTabsState();
+        if (persisted.openProjectIds.includes(rec.id)) {
+          const remainingIds = persisted.openProjectIds.filter((id) => id !== rec.id);
+          const nextPerState = { ...persisted.perProjectState };
+          delete nextPerState[rec.id];
+          savePersistedTabsState({
+            openProjectIds: remainingIds,
+            activeProjectId:
+              persisted.activeProjectId === rec.id
+                ? remainingIds[0] ?? null
+                : persisted.activeProjectId,
+            perProjectState: nextPerState,
+          });
+        }
 
         // If the deleted project was the currently opened project in editor, reset editor to a fresh project
         if (project.id === rec.id || (rec.filePath && currentFilePath === rec.filePath)) {
@@ -1601,6 +2393,25 @@ export const AppContent: React.FC = () => {
     [project.id, currentFilePath, showToast]
   );
 
+  const handleLoadProjectForPreview = useCallback(async (rec: RecentProject): Promise<ScriptProject | null> => {
+    if (projectRef.current.id === rec.id) {
+      return projectRef.current;
+    }
+    const inMemory = tabSessionsRef.current[rec.id];
+    if (inMemory) {
+      return inMemory.project;
+    }
+    if (!window.electronAPI) return null;
+    try {
+      if (rec.source === 'database' || !rec.filePath) {
+        return await window.electronAPI.dbGetProject(rec.id);
+      }
+      return await window.electronAPI.getProjectData(rec.id, rec.filePath);
+    } catch {
+      return null;
+    }
+  }, []);
+
   return (
     <div
       className="ds-app flex flex-col h-screen w-screen overflow-hidden select-none"
@@ -1610,10 +2421,29 @@ export const AppContent: React.FC = () => {
       <HeaderRow1
         title={project.title}
         onTitleChange={handleTitleChange}
+        openProjects={openProjectTabs}
+        activeProjectId={openTabIds.includes(project.id) ? project.id : openTabIds[0] ?? null}
+        shortcutsDisabled={
+          isWelcomeOpen ||
+          libraryModalOpen ||
+          exportModalOpen ||
+          isCloseModalOpen ||
+          isCreateVersionModalOpen ||
+          isSwitchVersionModalOpen ||
+          Boolean(draftToRemove)
+        }
+        onNewTab={() => setIsWelcomeOpen(true)}
+        onSelectProjectTab={handleSelectProjectTab}
+        onCloseProjectTab={handleCloseProjectTab}
+        onCloseOtherProjectTabs={handleCloseOtherProjectTabs}
+        onCloseProjectTabsToRight={handleCloseProjectTabsToRight}
+        onReorderProjectTabs={handleReorderProjectTabs}
+        onShowProjectInProjects={handleShowProjectInProjects}
         saveStatus={saveStatus}
         autosaveEnabled={autosaveEnabled}
         inputMode={inputMode}
-        onToggleInputMode={() => setInputMode((prev) => (prev === 'pa' ? 'en' : 'pa'))}
+        brandingLanguage={brandingLanguage}
+        onToggleInputMode={handleToggleInputMode}
         currentFilePath={currentFilePath}
         projectSource={projectSource}
         onOpenLibrary={() => setIsWelcomeOpen(true)}
@@ -1631,13 +2461,16 @@ export const AppContent: React.FC = () => {
 
       {/* Header Row 2 (UI-01, UI-03, DRAFT-01, PAGE-01) */}
       <HeaderRow2
+        projectId={openTabIds.includes(project.id) ? project.id : null}
+        projectTitle={project.title}
         drafts={project.drafts}
         activeDraftId={project.activeDraftId}
         onSelectDraft={handleSelectDraft}
         onCreateDraft={handleCreateDraft}
         onDeleteDraft={handleDeleteDraft}
-        paperSize={project.settings.paperSize}
-        onPaperSizeChange={handlePaperSizeChange}
+        hasActiveProject={openTabIds.includes(project.id)}
+        isTitlePageExpanded={isTitlePageExpanded}
+        onToggleTitlePage={handleToggleTitlePageExpand}
         zoom={zoom}
         onZoomChange={setZoom}
         onOpenExport={handleOpenExport}
@@ -1647,7 +2480,7 @@ export const AppContent: React.FC = () => {
 
       {/* Main Document Workspace */}
       <div
-        className="flex-1 flex overflow-hidden relative select-text"
+        className="flex-1 min-h-0 flex overflow-hidden relative select-text"
         style={{
           '--left-panel-width': sidebarOpen ? 'var(--panel-width)' : '0px',
         } as React.CSSProperties}
@@ -1657,7 +2490,10 @@ export const AppContent: React.FC = () => {
           isOpen={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           inputMode={inputMode}
-          onToggleInputMode={() => setInputMode((prev) => (prev === 'pa' ? 'en' : 'pa'))}
+          onToggleInputMode={handleToggleInputMode}
+          onInputModeChange={handleProjectLanguageChange}
+          defaultProjectLanguage={defaultProjectLanguage}
+          onDefaultProjectLanguageChange={handleDefaultProjectLanguageChange}
           paperSize={project.settings.paperSize}
           onPaperSizeChange={handlePaperSizeChange}
           contdSetting={project.settings.contdSetting}
@@ -1675,8 +2511,12 @@ export const AppContent: React.FC = () => {
           onOpenAbout={() => setAboutModalOpen(true)}
           onOpenDiagnostics={() => setDiagnosticModalOpen(true)}
           onOpenLibrary={() => setLibraryModalOpen(true)}
+          onOpenSettings={() => setSettingsModalOpen(true)}
           draft={activeDraft}
-          onToggleKeyboard={() => setVirtualKeyboardOpen((prev) => !prev)}
+          onToggleKeyboard={() => {
+            setVirtualKeyboardOpen((prev) => !prev);
+            requestAnimationFrame(() => editorRef.current?.focus());
+          }}
           onSceneSwitch={handleSceneSwitch}
           activeBlockId={activeBlock?.id}
           onUpdateDraft={handleSceneUpdateDraft}
@@ -1693,24 +2533,30 @@ export const AppContent: React.FC = () => {
           projectCount={recentProjects.length || 1}
         />
 
-        {/* Screenplay Document Canvas & Scroller */}
-        <ScreenplayCanvas
-          ref={editorRef}
-          draft={activeDraft}
-          metadata={project.metadata}
-          onMetadataChange={handleMetadataChange}
-          onDraftChange={handleDraftChange}
-          contdSetting={project.settings.contdSetting}
-          inputMode={inputMode}
-          isVirtualKeyboardOpen={virtualKeyboardOpen}
-          keyboardHeight={measuredKeyboardHeight}
-          onToggleVirtualKeyboard={() => setVirtualKeyboardOpen((prev) => !prev)}
+        {/* Editor Column: owns the screenplay viewport & bottom-anchored virtual keyboard */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
+          {/* Screenplay Document Canvas & Scroller */}
+          <ScreenplayCanvas
+            ref={editorRef}
+            draft={activeDraft}
+            metadata={project.metadata}
+            onMetadataChange={handleMetadataChange}
+            onDraftChange={handleDraftChange}
+            contdSetting={project.settings.contdSetting}
+            inputMode={inputMode}
+            isVirtualKeyboardOpen={isEffectiveKeyboardOpen}
+            keyboardHeight={effectiveDockHeight}
+            onToggleVirtualKeyboard={() => {
+              setVirtualKeyboardOpen((prev) => !prev);
+              requestAnimationFrame(() => editorRef.current?.focus());
+            }}
           onShiftChange={setIsShiftHeld}
           onAltOrCtrlChange={setIsAltOrCtrlHeld}
           onTriggerContdPrompt={(characterName) =>
             setContdPrompt({ isOpen: true, characterName })
           }
           paperSize={project.settings.paperSize}
+          spellcheck={project.settings.spellcheck}
           zoom={zoom}
           onFocusTitle={setIsTitleEditing}
           onFocusBlock={(block, isMixed) => {
@@ -1718,7 +2564,7 @@ export const AppContent: React.FC = () => {
             setIsMixedSelection(Boolean(isMixed));
           }}
           isTitlePageExpanded={isTitlePageExpanded}
-          onToggleTitlePageExpand={() => setIsTitlePageExpanded((prev) => !prev)}
+          onToggleTitlePageExpand={handleToggleTitlePageExpand}
           highlightCharacters={highlightCharactersSetting}
           isModalOpen={
             isWelcomeOpen ||
@@ -1751,6 +2597,95 @@ export const AppContent: React.FC = () => {
             (window as any).__lastPaginationResult = res;
           }}
         />
+
+          {/* Floating Virtual Keyboard Anchor (transparent; only the keyboard surface intercepts pointer events) */}
+          <div
+            ref={keyboardDockRef}
+            data-testid="virtual-keyboard-dock"
+            className="virtual-keyboard-dock w-full flex justify-center items-end"
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: '8px',
+              padding: '0 8px',
+              height: isEffectiveKeyboardOpen ? `${effectiveDockHeight}px` : '0px',
+              overflow: isEffectiveKeyboardOpen ? 'visible' : 'hidden',
+              background: 'transparent',
+              borderTop: 'none',
+              pointerEvents: 'none',
+              zIndex: 35,
+            }}
+          >
+            <div
+              className="w-full flex justify-center items-end"
+              style={{
+                pointerEvents: 'none',
+                transform:
+                  keyboardHorizontalOffset !== 0
+                    ? `translateX(${keyboardHorizontalOffset}px)`
+                    : undefined,
+              }}
+            >
+              <VirtualGurmukhiKeyboard
+                scriptMode={inputMode === 'hi' ? 'hi' : 'pa'}
+                isOpen={isEffectiveKeyboardOpen}
+                onClose={() => {
+                  setVirtualKeyboardOpen(false);
+                  editorRef.current?.focus();
+                }}
+                onInsertOutput={(output) => {
+                  editorRef.current?.insertKeyOutput(output);
+                  editorRef.current?.focus();
+                }}
+                onBackspace={() => {
+                  editorRef.current?.backspace();
+                  editorRef.current?.focus();
+                }}
+                onDelete={() => {
+                  editorRef.current?.deleteForward?.();
+                  editorRef.current?.focus();
+                }}
+                onEnter={() => {
+                  editorRef.current?.enter?.();
+                  editorRef.current?.focus();
+                }}
+                onTab={() => {
+                  editorRef.current?.tab?.();
+                  editorRef.current?.focus();
+                }}
+                onNavigate={(dir) => {
+                  editorRef.current?.navigateArrow?.(dir);
+                  editorRef.current?.focus();
+                }}
+                onUndo={() => handleUndo()}
+                onRedo={() => handleRedo()}
+                onCopy={() => {
+                  void editorRef.current?.copySelection?.();
+                }}
+                onCut={() => {
+                  void editorRef.current?.cutSelection?.();
+                }}
+                onPaste={() => {
+                  void editorRef.current?.pasteFromClipboard?.();
+                }}
+                onSelectAll={() => {
+                  editorRef.current?.selectAll?.();
+                }}
+                onKeepFocus={() => {
+                  editorRef.current?.focus();
+                }}
+                externalShift={isShiftHeld}
+                onShiftChange={setIsShiftHeld}
+                externalAltOrCtrl={isAltOrCtrlHeld}
+                onAltOrCtrlChange={setIsAltOrCtrlHeld}
+                onMeasuredHeight={(h) => {
+                  if (h > 0) setMeasuredKeyboardHeight(h);
+                }}
+              />
+            </div>
+          </div>
+        </div>
 
         {/* In-Draft Find and Replace Bar (ORG-04 P0, A11Y-01) */}
         <FindBar
@@ -1849,46 +2784,8 @@ export const AppContent: React.FC = () => {
             editorRef.current?.focus();
           }}
           onKeepFocus={() => editorRef.current?.focus()}
-          isKeyboardOpen={virtualKeyboardOpen}
-          keyboardHeight={measuredKeyboardHeight + 16}
-        />
-      </div>
-
-      {/* Dedicated Virtual Keyboard Bottom Dock (Flex Layout Child) */}
-      <div
-        className="virtual-keyboard-dock shrink-0 w-full flex justify-center items-center relative overflow-hidden"
-        style={{
-          height: virtualKeyboardOpen ? `${measuredKeyboardHeight + 16}px` : '0px',
-          transition: 'height var(--dur-slow) var(--ease)',
-          background: 'var(--surface-canvas)',
-          borderTop: virtualKeyboardOpen ? '1px solid var(--line-separator)' : 'none',
-          zIndex: 35,
-        }}
-      >
-        <VirtualGurmukhiKeyboard
-          isOpen={virtualKeyboardOpen}
-          onClose={() => {
-            setVirtualKeyboardOpen(false);
-            editorRef.current?.focus();
-          }}
-          onInsertOutput={(output) => {
-            editorRef.current?.insertKeyOutput(output);
-            editorRef.current?.focus();
-          }}
-          onBackspace={() => {
-            editorRef.current?.backspace();
-            editorRef.current?.focus();
-          }}
-          onKeepFocus={() => {
-            editorRef.current?.focus();
-          }}
-          externalShift={isShiftHeld}
-          onShiftChange={setIsShiftHeld}
-          externalAltOrCtrl={isAltOrCtrlHeld}
-          onAltOrCtrlChange={setIsAltOrCtrlHeld}
-          onMeasuredHeight={(h) => {
-            if (h > 0) setMeasuredKeyboardHeight(h);
-          }}
+          isKeyboardOpen={isEffectiveKeyboardOpen}
+          keyboardHeight={effectiveDockHeight}
         />
       </div>
 
@@ -1898,8 +2795,8 @@ export const AppContent: React.FC = () => {
         currentPage={currentPage}
         showWordCount={showWordCount}
         onOpenHelp={() => setHelpModalOpen(true)}
-        isKeyboardOpen={virtualKeyboardOpen}
-        keyboardHeight={measuredKeyboardHeight + 16}
+        isKeyboardOpen={isEffectiveKeyboardOpen}
+        keyboardHeight={effectiveDockHeight}
       />
 
       {/* Modals & Dialogs */}
@@ -1937,14 +2834,32 @@ export const AppContent: React.FC = () => {
       <CloseConfirmationModal
         isOpen={isCloseModalOpen}
         autosaveEnabled={autosaveEnabled}
-        saveStatus={saveStatus}
-        projectTitle={project.title}
+        saveStatus={
+          pendingCloseTabId && pendingCloseTabId !== project.id
+            ? tabSessionsRef.current[pendingCloseTabId]?.saveStatus ?? 'clean'
+            : saveStatus
+        }
+        projectTitle={
+          pendingCloseTabId && pendingCloseTabId !== project.id
+            ? tabSessionsRef.current[pendingCloseTabId]?.project.title ?? project.title
+            : project.title
+        }
         onConfirmClose={handleConfirmClose}
         onSaveAndClose={handleSaveAndClose}
         onCloseWithoutSaving={handleCloseWithoutSaving}
-        onCancel={() => setIsCloseModalOpen(false)}
+        onCancel={() => {
+          setIsCloseModalOpen(false);
+          setPendingCloseTabId(null);
+          void window.electronAPI?.cancelClose?.();
+        }}
         isSaving={isClosingSave}
         saveError={closeSaveError}
+      />
+
+      <ExitProgressOverlay
+        isOpen={exitProgress.open}
+        isSaving={exitProgress.saving}
+        isSyncing={exitProgress.syncing}
       />
 
       <CreateVersionModal
@@ -1983,6 +2898,23 @@ export const AppContent: React.FC = () => {
       <AboutModal
         isOpen={aboutModalOpen}
         onClose={() => setAboutModalOpen(false)}
+        brandingLanguage={brandingLanguage}
+      />
+
+      <SettingsModal
+        isOpen={settingsModalOpen}
+        onClose={() => setSettingsModalOpen(false)}
+        settings={appSettings}
+        lastSavedAt={lastSavedAt}
+        onSettingsChange={applySettingsSnapshot}
+        onSaveNow={() => void flushSave()}
+        onOpenLibrary={() => setLibraryModalOpen(true)}
+        onOpenExport={() => setExportModalOpen(true)}
+        onRefreshLibrary={() => {
+          if (window.electronAPI?.getRecentProjects) {
+            window.electronAPI.getRecentProjects().then((r) => setRecentProjects(r)).catch(() => {});
+          }
+        }}
       />
 
       <ContdPromptModal
@@ -1998,6 +2930,7 @@ export const AppContent: React.FC = () => {
         onInsert={handleInsertConvertedText}
         initialText={pasteConvertInitialText}
         hasSelection={editorRef.current?.hasSelection() ?? false}
+        projectLanguage={activeProjectLanguage}
       />
 
       {/* Stage 3.D: Direct Paste Detection Prompt */}
@@ -2030,18 +2963,28 @@ export const AppContent: React.FC = () => {
       {/* Welcome Screen on launch and upon opening Projects (Requirement 6, 7, 8) */}
       <WelcomeScreen
         isOpen={isWelcomeOpen}
-        logoMode={logoMode}
+        brandingLanguage={brandingLanguage}
         recentProjects={recentProjects}
         onNewDatabaseProject={handleNewProject}
         onOpenExternalFile={handleOpenFile}
         onOpenRecent={handleOpenRecent}
+        hasPreviousSession={Boolean(previousSession && previousSession.openProjectIds.length >= 2)}
+        previousSessionCount={previousSession?.openProjectIds.length ?? 0}
+        onRestorePreviousSession={handleRestorePreviousSession}
+        onLoadProjectForPreview={handleLoadProjectForPreview}
         onRestoreBackup={handleRestoreDatabaseBackup}
         onExportBackup={handleExportDatabaseBackup}
         onExportProjectDirectly={handleExportProjectDirectly}
         onSaveAsProjectDirectly={handleSaveAsProjectDirectly}
         onDeleteProjectDirectly={handleDeleteProjectDirectly}
         canDismiss={true}
-        onDismiss={() => setIsWelcomeOpen(false)}
+        onDismiss={() => {
+          if (openTabIdsRef.current.length === 0) {
+            activateOrAddProjectTab(projectRef.current, { source: projectSource, filePath: currentFilePath });
+          } else {
+            setIsWelcomeOpen(false);
+          }
+        }}
       />
 
       {/* Non-intrusive Monochromatic Toast Notification */}

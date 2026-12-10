@@ -134,16 +134,16 @@ export function resolveContextualInput(
 
 export const ROW1_KEYS: KeyDefinition[] = [
   { code: 'Backquote', label: '`', shiftLabel: '~', normal: '`', shift: '~' },
-  { code: 'Digit1', label: '1', shiftLabel: '!', normal: '੧', shift: '!' },
-  { code: 'Digit2', label: '2', shiftLabel: '@', normal: '੨', shift: '@' },
-  { code: 'Digit3', label: '3', shiftLabel: '#', normal: '੩', shift: '#' },
-  { code: 'Digit4', label: '4', shiftLabel: '$', normal: '੪', shift: '$' },
-  { code: 'Digit5', label: '5', shiftLabel: '%', normal: '੫', shift: '%' },
-  { code: 'Digit6', label: '6', shiftLabel: '^', normal: '੬', shift: '^' },
-  { code: 'Digit7', label: '7', shiftLabel: '&', normal: '੭', shift: '&' },
-  { code: 'Digit8', label: '8', shiftLabel: '*', normal: '੮', shift: '*' },
-  { code: 'Digit9', label: '9', shiftLabel: '(', normal: '੯', shift: '(' },
-  { code: 'Digit0', label: '0', shiftLabel: ')', normal: '੦', shift: ')' },
+  { code: 'Digit1', label: '1', shiftLabel: '!', normal: '੧', shift: '!', alt: '1', displayAlt: '1' },
+  { code: 'Digit2', label: '2', shiftLabel: '@', normal: '੨', shift: '@', alt: '2', displayAlt: '2' },
+  { code: 'Digit3', label: '3', shiftLabel: '#', normal: '੩', shift: '#', alt: '3', displayAlt: '3' },
+  { code: 'Digit4', label: '4', shiftLabel: '$', normal: '੪', shift: '$', alt: '4', displayAlt: '4' },
+  { code: 'Digit5', label: '5', shiftLabel: '%', normal: '੫', shift: '%', alt: '5', displayAlt: '5' },
+  { code: 'Digit6', label: '6', shiftLabel: '^', normal: '੬', shift: '^', alt: '6', displayAlt: '6' },
+  { code: 'Digit7', label: '7', shiftLabel: '&', normal: '੭', shift: '&', alt: '7', displayAlt: '7' },
+  { code: 'Digit8', label: '8', shiftLabel: '*', normal: '੮', shift: '*', alt: '8', displayAlt: '8' },
+  { code: 'Digit9', label: '9', shiftLabel: '(', normal: '੯', shift: '(', alt: '9', displayAlt: '9' },
+  { code: 'Digit0', label: '0', shiftLabel: ')', normal: '੦', shift: ')', alt: '0', displayAlt: '0' },
   { code: 'Minus', label: '-', shiftLabel: '_', normal: '-', shift: '_' },
   { code: 'Equal', label: '=', shiftLabel: '+', normal: '=', shift: '+' },
   {
@@ -152,7 +152,7 @@ export const ROW1_KEYS: KeyDefinition[] = [
     normal: '',
     shift: '',
     isSpecial: true,
-    widthClass: 'flex-[1.5] min-w-[70px]',
+    widthClass: 'flex-[1.5] min-w-[64px]',
   },
 ];
 
@@ -196,9 +196,9 @@ export const ROW2_KEYS: KeyDefinition[] = [
     displayShift: 'ਔ',
   },
   { code: 'KeyP', label: 'p', normal: 'ਪ', shift: 'ਫ', alt: 'ਫ਼', displayAlt: 'ਫ਼' },
-  { code: 'BracketLeft', label: '[', shiftLabel: '{', normal: '।', shift: '॥' },
-  { code: 'BracketRight', label: ']', shiftLabel: '}', normal: ']', shift: '}' },
-  { code: 'Backslash', label: '\\', shiftLabel: '|', normal: '\\', shift: '|', widthClass: 'flex-[1.2]' },
+  { code: 'BracketLeft', label: '[', shiftLabel: '{', normal: '।', shift: '॥', alt: '[', displayAlt: '[' },
+  { code: 'BracketRight', label: ']', shiftLabel: '}', normal: ']', shift: '}', alt: '{', displayAlt: '{' },
+  { code: 'Backslash', label: '\\', shiftLabel: '|', normal: '\\', shift: '|', displayNormal: '\\', displayShift: '|', widthClass: 'flex-[1.2]' },
 ];
 
 export const ROW3_KEYS: KeyDefinition[] = [
@@ -247,7 +247,7 @@ export const ROW4_KEYS: KeyDefinition[] = [
     isSpecial: true,
     widthClass: 'flex-[1.3] min-w-[60px]',
   },
-  { code: 'IntlBackslash', label: '\\', shiftLabel: '|', normal: '\\', shift: '|' },
+  { code: 'IntlBackslash', label: '|', shiftLabel: '\\', normal: '|', shift: '\\', displayNormal: '|', displayShift: '\\' },
   { code: 'KeyZ', label: 'z', normal: 'ਡ', shift: 'ਢ' },
   { code: 'KeyX', label: 'x', normal: '\u0A3C', shift: 'ਣ' }, // Normal: Nukta (਼), Shift: Nna (ਣ)
   { code: 'KeyC', label: 'c', normal: 'ਚ', shift: 'ਛ' },
@@ -269,20 +269,23 @@ export const ROW4_KEYS: KeyDefinition[] = [
 ];
 
 export const ROW5_KEYS: KeyDefinition[] = [
-  { code: 'ControlLeft', label: 'Ctrl', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.3]' },
-  { code: 'Emoji', label: 'Emoji', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.3]' },
-  { code: 'AltLeft', label: 'Alt', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.3]' },
+  { code: 'ControlLeft', label: 'Ctrl', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.2]' },
+  { code: 'AltLeft', label: 'Alt', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.2]' },
   {
     code: 'Space',
     label: 'Space',
     normal: ' ',
     shift: ' ',
     isSpecial: true,
-    widthClass: 'flex-[5.2] min-w-[180px]',
+    widthClass: 'flex-[4.5] min-w-[160px]',
   },
-  { code: 'AltRight', label: 'AltGr', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.3]' },
-  { code: 'Escape', label: 'Esc', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.3]' },
-  { code: 'ControlRight', label: 'Ctrl', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.3]' },
+  { code: 'AltRight', label: 'AltGr', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.2]' },
+  { code: 'Delete', label: 'Del', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.1]' },
+  { code: 'ArrowLeft', label: '←', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[0.9]' },
+  { code: 'ArrowUp', label: '↑', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[0.9]' },
+  { code: 'ArrowDown', label: '↓', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[0.9]' },
+  { code: 'ArrowRight', label: '→', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[0.9]' },
+  { code: 'Escape', label: 'Esc', normal: '', shift: '', isSpecial: true, widthClass: 'flex-[1.1]' },
 ];
 
 export const KEYBOARD_ROWS = [ROW1_KEYS, ROW2_KEYS, ROW3_KEYS, ROW4_KEYS, ROW5_KEYS];

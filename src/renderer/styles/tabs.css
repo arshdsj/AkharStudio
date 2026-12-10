@@ -1,0 +1,437 @@
+/* ==========================================================================
+   tabs.css — Akhar Studio two-level tab system (Projects → Versions)
+   ADDITIVE. Prefix tb-. Loads AFTER tokens/themes/components/motion.css.
+   Uses existing tokens only. Blue appears ONLY on the two active-indicator lines.
+
+   SIZE CONTRACT (nothing in the shell changes size):
+     top bar        40px   (project tabs live inside it, 32px tall, flush to its bottom)
+     versions bar   36px   (version chips 26px tall, same slot as today)
+   ========================================================================== */
+
+:root {
+  --tb-proj-h: 32px;          /* project tab height (inside the 40px top bar) */
+  --tb-proj-min: 96px;
+  --tb-proj-max: 200px;
+  --tb-chip-h: 26px;          /* version chip height (inside the 36px bar)    */
+  --tb-close: 16px;
+  /* active project tab: NEUTRAL raised surface (no blue). */
+  --tb-active-fill: var(--surface-control);
+  --tb-indicator: var(--blue-800);   /* the ONLY blue in the tab system: the two active lines */
+}
+:root[data-theme="light"] {
+  --tb-active-fill: var(--surface-thumb);
+  --tb-indicator: #2456b8;
+}
+
+/* ===== LEVEL 1 — project tabs (top bar) =================================== */
+.tb-projects {
+  display: flex;
+  align-items: flex-end;
+  align-self: flex-end;
+  height: var(--tb-proj-h);
+  min-width: 0;
+  flex: 0 1 auto;
+  -webkit-app-region: no-drag;
+}
+
+.tb-strip {
+  display: flex;
+  align-items: flex-end;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tb-strip::-webkit-scrollbar {
+  display: none;
+}
+.tb-strip[data-fade="start"] {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 20px);
+  mask-image: linear-gradient(90deg, transparent, #000 20px);
+}
+.tb-strip[data-fade="end"] {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 20px), transparent);
+}
+.tb-strip[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+
+.tb-ptab {
+  position: relative;
+  flex: 0 1 var(--tb-proj-max);
+  min-width: var(--tb-proj-min);
+  max-width: var(--tb-proj-max);
+  height: var(--tb-proj-h);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  border-radius: 0;
+  overflow: hidden;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.tb-ptab__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-ptab__vtag {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+.tb-ptab[aria-selected="true"] .tb-ptab__vtag {
+  display: none;
+}
+
+/* hairline separators between inactive tabs (hidden next to active / hovered) */
+.tb-ptab::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--line-separator);
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.tb-ptab:last-of-type::after,
+.tb-ptab[aria-selected="true"]::after,
+.tb-ptab:hover::after,
+.tb-ptab:has(+ .tb-ptab[aria-selected="true"])::after,
+.tb-ptab:has(+ .tb-ptab:hover)::after {
+  opacity: 0;
+}
+
+.tb-ptab:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+/* HOVER on an inactive project: a half-strength preview of the active state, in neutral only.
+   fill = 55% of the active surface, text -> primary, a dim 2px top edge (the active edge at ~45%), × appears.
+   It is deliberately weaker than active (no blue, no full fill) so the two can never be confused. */
+.tb-ptab:not([aria-selected="true"]):hover,
+.tb-ptab:not([aria-selected="true"]):focus-visible {
+  background: color-mix(in srgb, var(--tb-active-fill) 55%, transparent);
+  color: var(--text-primary);
+}
+.tb-ptab:not([aria-selected="true"])::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--text-secondary);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.tb-ptab:not([aria-selected="true"]):hover::before,
+.tb-ptab:not([aria-selected="true"]):focus-visible::before {
+  opacity: 0.45;
+}
+
+/* ACTIVE project: neutral raised surface + 2px blue top edge + primary text */
+.tb-ptab[aria-selected="true"] {
+  background: var(--tb-active-fill);
+  color: var(--text-primary);
+  cursor: default;
+}
+.tb-ptab[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--tb-indicator);
+  pointer-events: none;
+}
+.tb-ptab[aria-selected="true"]:hover {
+  background: var(--tb-active-fill);
+}
+
+/* close × : always on the active tab, hover/focus only on inactive */
+.tb-x {
+  flex: none;
+  width: var(--tb-close);
+  height: var(--tb-close);
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.tb-x svg {
+  width: 10px;
+  height: 10px;
+}
+.tb-x:hover {
+  background: var(--surface-pressed);
+  color: var(--text-primary);
+}
+.tb-ptab[aria-selected="true"] .tb-x,
+.tb-ptab:hover .tb-x,
+.tb-ptab:focus-visible .tb-x,
+.tb-chip[aria-selected="true"] .tb-x,
+.tb-chip:hover .tb-x,
+.tb-chip:focus-visible .tb-x,
+.tb-x:focus-visible {
+  opacity: 1;
+}
+
+/* "+" after the last project tab — pinned, never scrolls away */
+.tb-pnew {
+  flex: none;
+  align-self: center;
+  margin: 0 var(--space-1);
+  width: var(--h-sm);
+  height: var(--h-sm);
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  -webkit-app-region: no-drag;
+}
+.tb-pnew:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.tb-pnew svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* drag reorder */
+.tb-ptab[data-drag="lifted"] {
+  z-index: 3;
+  background: var(--tb-active-fill);
+  box-shadow: var(--shadow-thumb);
+  transition: none;
+  cursor: grabbing;
+}
+.tb-ptab[data-shift] {
+  transition: transform var(--dur-base) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.tb-strip[data-dragging] .tb-ptab::after {
+  opacity: 0;
+}
+
+/* ===== LEVEL 2 — version drawer (versions bar) ============================= */
+.tb-versions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--tb-chip-h);
+  min-width: 0;
+  overflow: visible;
+  -webkit-app-region: no-drag;
+}
+
+.tb-vlabel {
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  margin-right: var(--space-1);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tb-vlist {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: visible;
+}
+.tb-vlist[data-swap="out"] {
+  opacity: 0;
+}
+.tb-vlist[data-swap="in"] {
+  animation: tb-fade var(--dur-base) var(--ease) both;
+}
+@keyframes tb-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.tb-chip {
+  position: relative;
+  height: var(--tb-chip-h);
+  max-width: 140px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.tb-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tb-chip svg.tb-ico {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.tb-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+/* ACTIVE version: no fill, no shadow. Primary text + a 2px blue underline that sits INSIDE the 36px bar */
+.tb-chip[aria-selected="true"] {
+  color: var(--text-primary);
+  cursor: default;
+}
+.tb-chip[aria-selected="true"]:hover {
+  background: none;
+}
+.tb-chip[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: -3px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--tb-indicator);
+  pointer-events: none;
+}
+
+/* Master Draft has no close button — structurally absent, not hidden */
+.tb-chip[data-master] .tb-x {
+  display: none;
+}
+
+.tb-vnew {
+  flex: none;
+  width: var(--tb-chip-h);
+  height: var(--tb-chip-h);
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.tb-vnew:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.tb-vnew svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ===== focus, menu, tooltip, live region =================================== */
+.tb-ptab:focus-visible,
+.tb-chip:focus-visible,
+.tb-pnew:focus-visible,
+.tb-vnew:focus-visible,
+.tb-x:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.tb-menu {
+  position: fixed;
+  z-index: 60;
+}
+.tb-menu .ds-row[aria-disabled="true"] {
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+
+.tb-tip {
+  position: fixed;
+  z-index: 70;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-overlay);
+  pointer-events: none;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.tb-tip[data-on] {
+  opacity: 1;
+}
+
+.tb-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tb-ptab,
+  .tb-chip,
+  .tb-x,
+  .tb-pnew,
+  .tb-vnew,
+  .tb-ptab::after,
+  .tb-ptab::before,
+  .tb-tip {
+    transition: none;
+  }
+  .tb-ptab[data-shift] {
+    transition: none;
+  }
+  .tb-vlist[data-swap="in"] {
+    animation: none;
+  }
+}

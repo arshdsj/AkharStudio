@@ -94,7 +94,7 @@ describe('Phase 6 — Audit Gap Closure Regression Tests', () => {
 
     expect(String(journalMode).toLowerCase()).toBe('wal');
     expect(foreignKeys).toBe(1);
-    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
     const p = createDefaultProject();
     p.title = 'Intact Project';

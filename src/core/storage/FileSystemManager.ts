@@ -5,8 +5,14 @@
 
 import fs from 'fs';
 import path from 'path';
-import { ScriptProject, RecentProject, RecoverySnapshot } from '../../types/screenplay';
-import { validateScriptProject, CURRENT_SCHEMA_VERSION, generateId } from '../model/ProjectModel';
+import { ScriptProject, RecentProject, RecoverySnapshot, ProjectLanguage } from '../../types/screenplay';
+import {
+  validateScriptProject,
+  CURRENT_SCHEMA_VERSION,
+  generateId,
+  DEFAULT_PROJECT_LANGUAGE,
+  normalizeProjectLanguage,
+} from '../model/ProjectModel';
 import { importFromFountain } from '../export/fountainImporter';
 
 export class FileSystemManager {
@@ -71,10 +77,44 @@ export class FileSystemManager {
     }
   }
 
+  private buildFountainProject(
+    filePath: string,
+    content: string,
+    defaultLanguage: ProjectLanguage
+  ): ScriptProject {
+    const { metadata, draft, language } = importFromFountain(content);
+    const titleFromFilename = path.basename(filePath, path.extname(filePath));
+    const title =
+      metadata.title && metadata.title !== 'Untitled Screenplay'
+        ? metadata.title
+        : titleFromFilename || 'Imported Screenplay';
+    metadata.title = title;
+
+    return {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      id: generateId(),
+      title,
+      metadata,
+      settings: {
+        paperSize: 'a4',
+        contdSetting: 'none',
+        language: language ?? normalizeProjectLanguage(defaultLanguage, DEFAULT_PROJECT_LANGUAGE),
+        spellcheck: false,
+      },
+      drafts: [draft],
+      activeDraftId: draft.id,
+      revision: 1,
+      lastSavedRevision: 1,
+    };
+  }
+
   /**
    * Open and Validate Project from Disk (STORE-01, ARCH-05, T-16, Fountain support)
    */
-  async openProject(filePath: string): Promise<ScriptProject> {
+  async openProject(
+    filePath: string,
+    defaultLanguage: ProjectLanguage = DEFAULT_PROJECT_LANGUAGE
+  ): Promise<ScriptProject> {
     if (!fs.existsSync(filePath)) {
       throw new Error(`Project file does not exist: ${filePath}`);
     }
@@ -84,30 +124,7 @@ export class FileSystemManager {
 
       // Native .fountain Screenplay support
       if (filePath.toLowerCase().endsWith('.fountain')) {
-        const { metadata, draft } = importFromFountain(content);
-        const titleFromFilename = path.basename(filePath, path.extname(filePath));
-        const title =
-          metadata.title && metadata.title !== 'Untitled Screenplay'
-            ? metadata.title
-            : titleFromFilename || 'Imported Screenplay';
-        metadata.title = title;
-
-        const fountainProject: ScriptProject = {
-          schemaVersion: CURRENT_SCHEMA_VERSION,
-          id: generateId(),
-          title,
-          metadata,
-          settings: {
-            paperSize: 'a4',
-            contdSetting: 'none',
-            language: 'pa',
-            spellcheck: false,
-          },
-          drafts: [draft],
-          activeDraftId: draft.id,
-          revision: 1,
-          lastSavedRevision: 1,
-        };
+        const fountainProject = this.buildFountainProject(filePath, content, defaultLanguage);
         await this.recordRecentProject(filePath, fountainProject);
         return fountainProject;
       }
@@ -121,30 +138,7 @@ export class FileSystemManager {
       } catch (jsonErr) {
         // Fallback: If not JSON, try parsing as Fountain text
         if (content.trim()) {
-          const { metadata, draft } = importFromFountain(content);
-          const titleFromFilename = path.basename(filePath, path.extname(filePath));
-          const title =
-            metadata.title && metadata.title !== 'Untitled Screenplay'
-              ? metadata.title
-              : titleFromFilename || 'Imported Screenplay';
-          metadata.title = title;
-
-          const fountainProject: ScriptProject = {
-            schemaVersion: CURRENT_SCHEMA_VERSION,
-            id: generateId(),
-            title,
-            metadata,
-            settings: {
-              paperSize: 'a4',
-              contdSetting: 'none',
-              language: 'pa',
-              spellcheck: false,
-            },
-            drafts: [draft],
-            activeDraftId: draft.id,
-            revision: 1,
-            lastSavedRevision: 1,
-          };
+          const fountainProject = this.buildFountainProject(filePath, content, defaultLanguage);
           await this.recordRecentProject(filePath, fountainProject);
           return fountainProject;
         }

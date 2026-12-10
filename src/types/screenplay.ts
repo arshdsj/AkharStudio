@@ -58,10 +58,13 @@ export interface HighlightCharactersSetting {
   characterColors?: Record<string, string>;
 }
 
+export type ProjectLanguage = 'pa-Guru' | 'hi-Deva' | 'en';
+
 export interface ProjectSettings {
   paperSize: PaperSize;
   contdSetting: ContdSetting;
-  language: 'pa' | 'en' | 'mixed';
+  language: ProjectLanguage;
+  legacyLanguage?: string;
   spellcheck: boolean; // default false per DEC-020
   showWordCount?: boolean;
   highlightCharacters?: HighlightCharactersSetting;

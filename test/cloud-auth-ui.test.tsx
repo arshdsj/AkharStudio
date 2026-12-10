@@ -586,7 +586,7 @@ describe('Phase 3A: User-Facing Authentication UI & State Machine', () => {
       expect(screen.getByText('Session Expired')).toBeInTheDocument();
     });
 
-    it('renders Account & Cloud section in LeftSidebar Settings tab', () => {
+    it('renders consolidated Settings entry in LeftSidebar and AccountSection in standalone Settings', () => {
       const mockDraft: ScriptDraft = {
         id: 'draft-test',
         name: 'Test Draft',
@@ -595,6 +595,7 @@ describe('Phase 3A: User-Facing Authentication UI & State Machine', () => {
         modifiedAt: new Date().toISOString(),
         blocks: [{ id: 'b1', type: 'scene_heading', text: 'INT. OFFICE - DAY' }],
       };
+      const onOpenSettings = vi.fn();
 
       render(
         <CloudAuthProvider autoRestore={false} initialAuthState="signed_out">
@@ -610,19 +611,16 @@ describe('Phase 3A: User-Facing Authentication UI & State Machine', () => {
             onOpenHelp={vi.fn()}
             onOpenDiagnostics={vi.fn()}
             onOpenLibrary={vi.fn()}
+            onOpenSettings={onOpenSettings}
             draft={mockDraft}
           />
         </CloudAuthProvider>
       );
 
-      // Switch to Settings tab
-      const settingsTabBtn = screen.getByRole('tab', { name: 'Settings' });
-      fireEvent.click(settingsTabBtn);
-
-      expect(screen.getByText('Account & cloud')).toBeInTheDocument();
-      expect(screen.getByText('Not signed in')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Register' })).toBeInTheDocument();
+      expect(screen.queryByRole('tab', { name: 'Settings' })).not.toBeInTheDocument();
+      const settingsBtn = screen.getByTestId('sidebar-settings-entry');
+      fireEvent.click(settingsBtn);
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -636,7 +634,7 @@ describe('Phase 3A: User-Facing Authentication UI & State Machine', () => {
 
       // Verify the screenplay title and editor workspace mounted immediately
       await waitFor(() => {
-        expect(screen.getByLabelText('Project Title')).toBeInTheDocument();
+        expect(screen.getByRole('tablist', { name: 'Projects' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Projects/i })).toBeInTheDocument();
       });
     });

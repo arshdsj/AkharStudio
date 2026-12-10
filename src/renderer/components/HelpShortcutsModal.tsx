@@ -7,6 +7,7 @@ import React, { useEffect } from 'react';
 import { X, Info } from 'lucide-react';
 import { APP_VERSION, APP_AUTHOR, APP_FULL_NAME } from '../../core/version';
 import { useModalTransition } from '../hooks/useModalTransition';
+import { useI18n } from '../context/I18nContext';
 
 interface HelpShortcutsModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ interface HelpShortcutsModalProps {
 }
 
 export const HelpShortcutsModal: React.FC<HelpShortcutsModalProps> = ({ isOpen, onClose }) => {
+  const { t } = useI18n();
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -47,12 +49,12 @@ export const HelpShortcutsModal: React.FC<HelpShortcutsModalProps> = ({ isOpen, 
       >
         {/* Header */}
         <div className="ds-dialog__header">
-          <span id="help-title">Keyboard Shortcuts & Punjabi Typing</span>
+          <span id="help-title">{t('shortcuts.title')}</span>
           <button
             type="button"
             onClick={onClose}
             className="ds-icon-btn"
-            aria-label="Close"
+            aria-label={t('common.close')}
             title="Close dialog (Escape)"
           >
             <X size={16} />

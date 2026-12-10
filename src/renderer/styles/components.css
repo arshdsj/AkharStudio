@@ -211,8 +211,36 @@
 .ds-icon-btn { width: var(--h-sm); height: var(--h-sm); display: grid; place-items: center; border: 0; padding: 0;
           background: none; color: var(--text-secondary); border-radius: var(--radius-sm); cursor: pointer;
           transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
-.ds-icon-btn:hover { background: var(--surface-hover); color: var(--text-primary); }
+.ds-icon-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.ds-icon-btn:active:not(:disabled) { background: var(--surface-pressed); }
+.ds-icon-btn:disabled { color: var(--text-disabled); opacity: 0.45; cursor: default; pointer-events: none; }
 .ds-icon-btn svg { width: 16px; height: 16px; }
+
+/* ---- Virtual Keyboard Keycaps ------------------------------------------- */
+.vk-key {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-control);
+  color: var(--text-primary);
+  box-shadow: 0 1px 0 var(--line-separator), inset 0 1px 0 var(--line-edge);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.vk-key:hover:not(:disabled) { background: var(--surface-hover); }
+.vk-key:active:not(:disabled) { background: var(--surface-pressed); transform: translateY(0.5px); }
+.vk-key:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.vk-key:disabled { opacity: 0.4; color: var(--text-disabled); cursor: default; pointer-events: none; }
+.vk-key--special { background: var(--surface-sunken); color: var(--text-secondary); }
+.vk-key--active {
+  background: var(--surface-selected);
+  color: var(--text-accent);
+  box-shadow: inset 0 0 0 1px var(--accent-fill);
+}
 
 /* ---- Checkbox ----------------------------------------------------------- */
 .ds-check { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; min-height: var(--h-md); }
@@ -489,6 +517,40 @@
   max-width: 220px;
   opacity: 1;
   margin-left: var(--space-2);
+}
+
+.sidebar-settings-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--h-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.sidebar-settings-entry:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.sidebar-settings-entry:active {
+  background: var(--surface-control);
+  color: var(--text-primary);
+}
+
+.sidebar-settings-entry:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  color: var(--text-primary);
 }
 
 /* ---- Scrollbars: thin, quiet -------------------------------------------- */

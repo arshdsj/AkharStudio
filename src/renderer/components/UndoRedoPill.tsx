@@ -45,11 +45,11 @@ export const UndoRedoPill: React.FC<UndoRedoPillProps> = ({
         width: '92px',
         height: '32px',
         borderRadius: '9999px',
-        background: '#2a2a2a',
+        background: 'var(--surface-overlay)',
         boxShadow: 'var(--shadow-overlay), inset 0 1px 0 var(--line-edge)',
         border: 'none',
         padding: '0 6px',
-        zIndex: 30,
+        zIndex: 40,
         pointerEvents: 'auto',
         transition:
           'left 240ms cubic-bezier(0.16, 1, 0.3, 1), bottom var(--dur-slow) var(--ease)',
@@ -72,26 +72,7 @@ export const UndoRedoPill: React.FC<UndoRedoPillProps> = ({
         disabled={!canUndo}
         title="Undo (Cmd/Ctrl+Z)"
         aria-label="Undo (Cmd/Ctrl+Z)"
-        className="flex-1 h-full flex items-center justify-center rounded-full transition-colors"
-        style={{
-          border: 'none',
-          background: 'transparent',
-          color: canUndo ? 'var(--text-secondary)' : 'var(--text-disabled)',
-          opacity: canUndo ? 1 : 0.4,
-          cursor: canUndo ? 'pointer' : 'default',
-        }}
-        onMouseEnter={(e) => {
-          if (canUndo) {
-            e.currentTarget.style.color = 'var(--text-primary)';
-            e.currentTarget.style.background = 'var(--surface-hover)';
-          }
-        }}
-        onMouseLeave={(e) => {
-          if (canUndo) {
-            e.currentTarget.style.color = 'var(--text-secondary)';
-            e.currentTarget.style.background = 'transparent';
-          }
-        }}
+        className="undo-redo-btn flex-1 h-full flex items-center justify-center rounded-full"
       >
         <Undo2 size={16} />
       </button>
@@ -101,7 +82,7 @@ export const UndoRedoPill: React.FC<UndoRedoPillProps> = ({
         style={{
           width: '1px',
           height: '14px',
-          backgroundColor: '#424242',
+          backgroundColor: 'var(--line-separator)',
           flexShrink: 0,
         }}
         role="separator"
@@ -122,26 +103,7 @@ export const UndoRedoPill: React.FC<UndoRedoPillProps> = ({
         disabled={!canRedo}
         title="Redo (Cmd/Ctrl+Shift+Z)"
         aria-label="Redo (Cmd/Ctrl+Shift+Z)"
-        className="flex-1 h-full flex items-center justify-center rounded-full transition-colors"
-        style={{
-          border: 'none',
-          background: 'transparent',
-          color: canRedo ? 'var(--text-secondary)' : 'var(--text-disabled)',
-          opacity: canRedo ? 1 : 0.4,
-          cursor: canRedo ? 'pointer' : 'default',
-        }}
-        onMouseEnter={(e) => {
-          if (canRedo) {
-            e.currentTarget.style.color = 'var(--text-primary)';
-            e.currentTarget.style.background = 'var(--surface-hover)';
-          }
-        }}
-        onMouseLeave={(e) => {
-          if (canRedo) {
-            e.currentTarget.style.color = 'var(--text-secondary)';
-            e.currentTarget.style.background = 'transparent';
-          }
-        }}
+        className="undo-redo-btn flex-1 h-full flex items-center justify-center rounded-full"
       >
         <Redo2 size={16} />
       </button>

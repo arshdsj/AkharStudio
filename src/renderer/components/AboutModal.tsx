@@ -9,13 +9,17 @@ import { X } from 'lucide-react';
 import { AkharStudioLogo } from './AkharStudioLogo';
 import { APP_VERSION, APP_AUTHOR, APP_FULL_NAME } from '../../core/version';
 import { useModalTransition } from '../hooks/useModalTransition';
+import { useI18n } from '../context/I18nContext';
+import { ProjectLanguage } from '../../types/screenplay';
 
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
+  brandingLanguage?: ProjectLanguage;
 }
 
-export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
+export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, brandingLanguage = 'pa-Guru' }) => {
+  const { t } = useI18n();
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -45,13 +49,13 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
       >
         {/* Header */}
         <div className="ds-dialog__header">
-          <span id="about-title">About</span>
+          <span id="about-title">{t('about.title')}</span>
           <button
             type="button"
             onClick={onClose}
             className="ds-icon-btn"
-            aria-label="Close"
-            title="Close dialog (Escape)"
+            aria-label={t('common.close')}
+            title={t('common.close')}
           >
             <X size={16} />
           </button>
@@ -61,7 +65,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
         <div className="ds-dialog__body flex flex-col items-center text-center py-6 px-6 space-y-4">
           {/* Logo */}
           <div className="p-3 rounded-2xl" style={{ background: 'var(--surface-control)' }}>
-            <AkharStudioLogo size="lg" />
+            <AkharStudioLogo size="lg" language={brandingLanguage} />
           </div>
 
           <div>
@@ -80,7 +84,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
                   border: '1px solid var(--line-edge)',
                 }}
               >
-                Version {APP_VERSION}
+                {t('about.version', { version: APP_VERSION })}
               </span>
             </div>
           </div>
@@ -89,8 +93,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
             className="text-xs leading-relaxed max-w-sm"
             style={{ color: 'var(--text-secondary)' }}
           >
-            A desktop-first, local-first Punjabi screenplay editor engineered for writers,
-            screenplays, and cinematic narratives in Gurmukhi and English.
+            {t('about.description')}
           </p>
 
           <div
@@ -101,13 +104,13 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
               className="text-xs font-medium flex items-center gap-1.5"
               style={{ color: 'var(--text-primary)' }}
             >
-              <span>Created By</span>
+              <span>{t('about.createdBy')}</span>
               <strong className="tracking-wide" style={{ color: 'var(--text-accent)' }}>
                 {APP_AUTHOR}
               </strong>
             </div>
             <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-              Offline-First · Punjabi Screenwriting Studio
+              {t('app.tagline')}
             </span>
           </div>
         </div>

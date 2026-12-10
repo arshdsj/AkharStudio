@@ -12,12 +12,22 @@ import {
   Trash2,
   MoreHorizontal,
   X,
+  History,
 } from 'lucide-react';
 import { Tooltip } from './Tooltip';
 import iconSvg from '../../../assets/icon.svg';
-import { RecentProject } from '../../types/screenplay';
+import { RecentProject, ProjectLanguage, ScriptProject } from '../../types/screenplay';
+import {
+  FirstPageThumbnail,
+  generateFirstPageThumbnail,
+  getCachedThumbnail,
+} from '../../core/export/welcomeThumbnail';
+import { getTitlePagePreviewMetrics } from '../../core/export/titlePageLayout';
+import { IFontMetricsProvider } from '../../core/layout/fontMetrics';
+import { DEFAULT_PROJECT_LANGUAGE, normalizeProjectLanguage } from '../../core/model/ProjectModel';
 import { APP_VERSION, APP_AUTHOR } from '../../core/version';
 import { useModalTransition } from '../hooks/useModalTransition';
+import { useI18n } from '../context/I18nContext';
 
 const LAST_BACKUP_STORAGE_KEY = 'akhar_last_backup_at';
 
@@ -28,7 +38,8 @@ export interface WelcomeTemplate {
 
 interface WelcomeScreenProps {
   isOpen?: boolean;
-  logoMode: 'en' | 'pa';
+  brandingLanguage?: ProjectLanguage;
+  logoMode?: 'en' | 'pa' | ProjectLanguage;
   recentProjects: RecentProject[];
   onNewDatabaseProject: () => void;
   onOpenExternalFile: () => void;
@@ -43,6 +54,11 @@ interface WelcomeScreenProps {
   lastBackup?: string | Date | null;
   templates?: WelcomeTemplate[];
   onNewFromTemplate?: (templateId: string) => void;
+  hasPreviousSession?: boolean;
+  previousSessionCount?: number;
+  onRestorePreviousSession?: () => void;
+  onLoadProjectForPreview?: (project: RecentProject) => Promise<ScriptProject | null>;
+  fontMetricsProvider?: IFontMetricsProvider;
 }
 
 function startOfDay(date: Date): number {
@@ -94,6 +110,7 @@ function formatPlural(count: number, singular: string, plural: string): string {
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   isOpen = true,
+  brandingLanguage,
   logoMode,
   recentProjects,
   onNewDatabaseProject,
@@ -109,7 +126,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   lastBackup: lastBackupProp,
   templates,
   onNewFromTemplate,
+  hasPreviousSession = false,
+  previousSessionCount = 0,
+  onRestorePreviousSession,
+  onLoadProjectForPreview,
 }) => {
+  const { t } = useI18n();
   const dialogRef = useRef<HTMLElement>(null);
   const rowsRef = useRef<HTMLUListElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -123,6 +145,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(
     recentProjects[0]?.id ?? null
   );
+  const [previewThumbnail, setPreviewThumbnail] = useState<FirstPageThumbnail | null>(null);
+  const [previewImageError, setPreviewImageError] = useState<boolean>(false);
   const [query, setQuery] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
   const [storedBackupAt, setStoredBackupAt] = useState<string | null>(() => {
@@ -174,6 +198,45 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     () => visibleProjects.find((p) => p.id === selectedId) ?? null,
     [visibleProjects, selectedId]
   );
+
+  // Load or generate canonical title-page thumbnail for the selected project
+  useEffect(() => {
+    setPreviewImageError(false);
+    if (!isOpen || !selectedProject) {
+      setPreviewThumbnail(null);
+      return;
+    }
+
+    const cached = getCachedThumbnail(selectedProject);
+    if (cached) {
+      setPreviewThumbnail(cached);
+      return;
+    }
+
+    setPreviewThumbnail(null);
+    if (!onLoadProjectForPreview) return;
+
+    let cancelled = false;
+    const loadAndRender = async () => {
+      try {
+        const fullProject = await onLoadProjectForPreview(selectedProject);
+        if (cancelled || !fullProject) return;
+        const thumb = await generateFirstPageThumbnail(fullProject, {
+          recentMeta: selectedProject,
+        });
+        if (!cancelled) {
+          setPreviewThumbnail(thumb);
+        }
+      } catch {
+        // Graceful fallback to title-only card if project load fails
+      }
+    };
+
+    void loadAndRender();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, selectedProject, onLoadProjectForPreview]);
 
   // Focus dialog on mount
   useEffect(() => {
@@ -565,7 +628,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             </div>
             <div>
               <div className="lc-brand__name">
-                {logoMode === 'pa' ? 'ਅੱਖਰ Studio' : 'Akhar Studio'}
+                {(() => {
+                  const lang = normalizeProjectLanguage(
+                    brandingLanguage ?? logoMode,
+                    DEFAULT_PROJECT_LANGUAGE
+                  );
+                  if (lang === 'hi-Deva') return 'अक्षर Studio';
+                  if (lang === 'en') return 'Akhar Studio';
+                  return 'ਅੱਖਰ Studio';
+                })()}
               </div>
               <div className="lc-brand__ver">
                 <span className="lc-edition">GO</span>
@@ -599,6 +670,46 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 <span>Open file…</span>
                 <span className="ds-kbd">{modKey}O</span>
               </button>
+              {onRestorePreviousSession && (() => {
+                const isRestoreEligible = Boolean(hasPreviousSession) && previousSessionCount >= 2;
+                return (
+                  <button
+                    type="button"
+                    className="ds-row"
+                    data-act="restore-session"
+                    disabled={!isRestoreEligible}
+                    aria-disabled={!isRestoreEligible}
+                    tabIndex={!isRestoreEligible ? -1 : undefined}
+                    onClick={(e) => {
+                      if (!isRestoreEligible) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        return;
+                      }
+                      onRestorePreviousSession();
+                    }}
+                    onKeyDown={(e) => {
+                      if (!isRestoreEligible) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }
+                    }}
+                    onFocus={(e) => {
+                      if (!isRestoreEligible) {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  >
+                    <History size={16} strokeWidth={1.3} />
+                    <span>Restore Session</span>
+                    {isRestoreEligible && (
+                      <span className="ds-kbd">
+                        {previousSessionCount} tabs
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
             </nav>
           </div>
 
@@ -661,7 +772,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 data-act="restore"
                 onClick={onRestoreBackup}
               >
-                Restore…
+                {t('welcome.restoreBackup')}
               </button>
             </div>
           </div>
@@ -837,15 +948,66 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           ) : (
             <React.Fragment key={selectedProject.id}>
               <div className="lc-hero lc-in" data-pid={selectedProject.id}>
-                <div className="lc-sheet">
-                  <div className="lc-paper" aria-hidden="true">
-                    <div className="lc-pg lc-pg--title">
-                      <p className="lc-t">
-                        {selectedProject.title || 'Untitled Screenplay'}
-                      </p>
+                {(() => {
+                  const tp = previewThumbnail?.titlePage;
+                  const metrics = getTitlePagePreviewMetrics(
+                    previewThumbnail?.paperSize ?? 'a4',
+                    Boolean(tp?.titleImageUrl && !previewImageError)
+                  );
+                  return (
+                    <div
+                      className="lc-sheet"
+                      style={{ aspectRatio: metrics.aspectRatio }}
+                    >
+                      <div className="lc-paper" aria-hidden="true">
+                        {tp ? (
+                          <div
+                            className="lc-pg lc-pg--title"
+                            data-testid="welcome-title-page-preview"
+                            style={{ paddingTop: metrics.topSpacerCqw }}
+                          >
+                            {tp.titleImageUrl && !previewImageError && (
+                              <div className="lc-artwork-wrap">
+                                <img
+                                  src={tp.titleImageUrl}
+                                  alt="Title artwork"
+                                  className="lc-artwork"
+                                  style={{
+                                    maxWidth: metrics.imageMaxWidthPct,
+                                    maxHeight: metrics.imageMaxHeightCqw,
+                                  }}
+                                  onError={() => setPreviewImageError(true)}
+                                />
+                              </div>
+                            )}
+                            {tp.titleImageUrl && previewImageError && (
+                              <div className="lc-artwork-error" data-testid="welcome-image-error">
+                                Artwork unavailable
+                              </div>
+                            )}
+                            <p className="lc-t" lang="pa">
+                              {tp.title}
+                            </p>
+                            <p className="lc-by">{tp.creditLine}</p>
+                            {tp.author && <p className="lc-au">{tp.author}</p>}
+                            {(tp.rights || tp.contact) && (
+                              <div className="lc-bottom">
+                                {tp.rights && <p className="lc-rg">{tp.rights}</p>}
+                                {tp.contact && <p className="lc-ct">{tp.contact}</p>}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="lc-pg lc-pg--title" data-testid="welcome-title-fallback">
+                            <p className="lc-t">
+                              {selectedProject.title || 'Untitled Screenplay'}
+                            </p>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 <div className="lc-info">
                   <h3

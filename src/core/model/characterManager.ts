@@ -5,10 +5,11 @@
  * palette color rotation, and search matching.
  */
 
-import { ScriptDraft } from '../../types/screenplay';
+import { ScriptDraft, ProjectLanguage } from '../../types/screenplay';
 import { normalizeCharacterName } from '../editor/contd';
 import { convertRomanPunjabiToGurmukhi } from '../transliteration/textConverter';
 import { defaultTransliterator } from '../transliteration/defaultEngine';
+import { defaultHindiTransliterator } from '../hindi/defaultHindiEngine';
 
 export interface HighlightColorOption {
   id: string;
@@ -91,29 +92,53 @@ function extractFirstGrapheme(text: string): string {
     }
   }
 
-  // Regex fallback for Gurmukhi consonant + vowel sign / bindu / tippi / adhak
+  // Regex fallback for Gurmukhi or Devanagari consonant + vowel sign / marks
   const gurmukhiMatch = text.match(/^[\u0A05-\u0A39\u0A59-\u0A5E][\u0A3E-\u0A4C\u0A70\u0A71]*/);
   if (gurmukhiMatch) return gurmukhiMatch[0];
+
+  const devanagariMatch = text.match(/^[\u0905-\u0939\u0958-\u095F][\u093E-\u094D\u0901-\u0903]*/);
+  if (devanagariMatch) return devanagariMatch[0];
 
   return text.charAt(0);
 }
 
 /**
  * Computes avatar initial for a character name.
- * If Latin, converts to Gurmukhi to display native initial (e.g. BUTA SINGH -> ਬੂ),
- * falling back to first Latin uppercase letter if no Gurmukhi is derived.
+ * Preserves Gurmukhi/Devanagari initials directly; for Roman names, uses the
+ * active project language without silently interpreting Hindi as Punjabi.
  */
-export function getCharacterAvatarInitial(name: string): string {
+export function getCharacterAvatarInitial(
+  name: string,
+  language: ProjectLanguage = 'pa-Guru'
+): string {
   const clean = name.trim();
   if (!clean) return '?';
 
-  // If already Gurmukhi
-  if (/[\u0A00-\u0A7F]/.test(clean)) {
+  // If already Gurmukhi or Devanagari
+  if (/[\u0A00-\u0A7F]/.test(clean) || /[\u0900-\u097F]/.test(clean)) {
     return extractFirstGrapheme(clean);
   }
 
-  // Roman name: check transliterator suggestions or converter
+  if (language === 'en') {
+    return clean.charAt(0).toUpperCase();
+  }
+
   const firstWord = clean.split(/\s+/)[0] || clean;
+  if (language === 'hi-Deva') {
+    try {
+      const suggestions = defaultHindiTransliterator.suggest(firstWord.toLowerCase(), 5);
+      const bestDeva = suggestions.find((s) => /[\u0900-\u097F]/.test(s));
+      if (bestDeva) {
+        const g = extractFirstGrapheme(bestDeva);
+        if (g) return g;
+      }
+    } catch {
+      // Fallback to Latin initial
+    }
+    return clean.charAt(0).toUpperCase();
+  }
+
+  // Punjabi Roman name: check transliterator suggestions or converter
   try {
     const suggestions = defaultTransliterator.suggest(firstWord.toLowerCase(), 5);
     // Prefer suggestion with standard vowel matra (e.g. ਬੂਟਾ over ਬੁੱਤਾ)
@@ -239,35 +264,50 @@ export function extractCharactersFromDraft(
 /**
  * Filter characters by search query with transliteration support
  */
-export function filterCharacters(characters: CharacterItem[], query: string): CharacterItem[] {
+export function filterCharacters(
+  characters: CharacterItem[],
+  query: string,
+  language: ProjectLanguage = 'pa-Guru'
+): CharacterItem[] {
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) return characters;
 
   const searchTerms = new Set<string>([trimmed]);
 
-  try {
-    const res = convertRomanPunjabiToGurmukhi(trimmed, defaultTransliterator, { preserveEnglish: false });
-    if (res.convertedText) {
-      searchTerms.add(res.convertedText.trim().toLowerCase());
+  if (language === 'hi-Deva') {
+    try {
+      const suggestions = defaultHindiTransliterator.suggest(trimmed, 5);
+      for (const s of suggestions) {
+        searchTerms.add(s.trim().toLowerCase());
+      }
+    } catch {
+      // Ignore
     }
-    for (const token of res.tokens) {
-      if (token.suggestions) {
-        for (const s of token.suggestions) {
-          searchTerms.add(s.trim().toLowerCase());
+  } else if (language === 'pa-Guru') {
+    try {
+      const res = convertRomanPunjabiToGurmukhi(trimmed, defaultTransliterator, { preserveEnglish: false });
+      if (res.convertedText) {
+        searchTerms.add(res.convertedText.trim().toLowerCase());
+      }
+      for (const token of res.tokens) {
+        if (token.suggestions) {
+          for (const s of token.suggestions) {
+            searchTerms.add(s.trim().toLowerCase());
+          }
         }
       }
+    } catch {
+      // Ignore
     }
-  } catch {
-    // Ignore
-  }
 
-  try {
-    const suggestions = defaultTransliterator.suggest(trimmed, 5);
-    for (const s of suggestions) {
-      searchTerms.add(s.trim().toLowerCase());
+    try {
+      const suggestions = defaultTransliterator.suggest(trimmed, 5);
+      for (const s of suggestions) {
+        searchTerms.add(s.trim().toLowerCase());
+      }
+    } catch {
+      // Ignore
     }
-  } catch {
-    // Ignore
   }
 
   const normalizeGurmukhiSubjoined = (s: string) => s.normalize('NFC').replace(/\u0A4D\u0A30/g, '\u0A30');

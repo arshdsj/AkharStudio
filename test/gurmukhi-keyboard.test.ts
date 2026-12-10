@@ -162,7 +162,7 @@ describe('Gurmukhi Keyboard Mappings and Contextual Vowels', () => {
       expect(ROW2_KEYS.length).toBe(14);
       expect(ROW3_KEYS.length).toBe(13);
       expect(ROW4_KEYS.length).toBe(13);
-      expect(ROW5_KEYS.length).toBe(7);
+      expect(ROW5_KEYS.length).toBe(10);
     });
 
     it('verifies Row 1 Gurmukhi digits and shift symbols', () => {

@@ -64,7 +64,7 @@ export const LINE_PITCH_PT = LINE_PITCH_PX * (72 / 96); // 15.0pt
 /**
  * Shared font stack and rendering directives across Editor DOM, Measurement, and Exporter.
  */
-export const CANONICAL_FONT_STACK = '"Courier Prime", "Noto Sans Gurmukhi", monospace';
+export const CANONICAL_FONT_STACK = '"Courier Prime", "Noto Sans Gurmukhi", "Noto Sans Devanagari", monospace';
 export const CANONICAL_TEXT_RENDERING = 'optimizeLegibility';
 export const CANONICAL_FONT_KERNING = 'normal';
 export const CANONICAL_FONT_FEATURE_SETTINGS = '"kern" 1, "liga" 1';

@@ -15,8 +15,12 @@ import {
   RecentProject,
   DatabaseProjectSummary,
   SessionRecoveryCheckpoint,
+  ProjectLanguage,
 } from '../../types/screenplay';
-import { CustomDictionaryEntry } from '../../core/transliteration/customDictionary';
+import {
+  CustomDictionaryEntry,
+  normalizeCustomDictLanguage,
+} from '../../core/transliteration/customDictionary';
 import {
   LocalSyncState,
   SyncQueueItem,
@@ -28,7 +32,15 @@ import {
   createDefaultProject,
   calculateScreenplayStats,
   validateScriptProject,
+  DEFAULT_PROJECT_LANGUAGE,
+  isValidProjectLanguage,
+  normalizeProjectLanguage,
 } from '../../core/model/ProjectModel';
+import { AppSettings } from '../../types/settings';
+import {
+  normalizeAppSettings,
+  buildTitlePageMetadataFromWriter,
+} from '../../core/settings/settingsDefaults';
 
 /**
  * Locate matching native binding for better-sqlite3 across different
@@ -483,6 +495,37 @@ export class DatabaseManager {
 
       migrateV8();
     }
+
+    // Migration 9: Language-Scoped Custom Dictionary (Phase 2B Custom Dictionary Isolation)
+    if (!appliedVersions.has(9)) {
+      const hasColumn = (tableName: string, columnName: string): boolean => {
+        const cols = this.db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+        return cols.some((c) => c.name === columnName);
+      };
+
+      const migrateV9 = this.db.transaction(() => {
+        if (!hasColumn('custom_dictionary', 'language')) {
+          this.db.exec(
+            "ALTER TABLE custom_dictionary ADD COLUMN language TEXT NOT NULL DEFAULT 'pa-Guru';"
+          );
+        }
+        this.db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_custom_dict_language
+            ON custom_dictionary(language);
+        `);
+        this.db
+          .prepare(
+            'INSERT INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)'
+          )
+          .run(
+            9,
+            new Date().toISOString(),
+            'Add language column and index to custom_dictionary for Punjabi/Hindi isolation'
+          );
+      });
+
+      migrateV9();
+    }
   }
 
   // -------------------------------------------------------------
@@ -505,6 +548,44 @@ export class DatabaseManager {
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
       `)
       .run(key, value, now);
+  }
+
+  getDefaultProjectLanguage(): ProjectLanguage {
+    const raw = this.getPreference('default_project_language', DEFAULT_PROJECT_LANGUAGE);
+    return normalizeProjectLanguage(raw, DEFAULT_PROJECT_LANGUAGE);
+  }
+
+  setDefaultProjectLanguage(language: ProjectLanguage): ProjectLanguage {
+    if (!isValidProjectLanguage(language)) {
+      throw new Error(
+        `Invalid default project language: "${String(language)}". Expected 'pa-Guru', 'hi-Deva', or 'en'.`
+      );
+    }
+    this.setPreference('default_project_language', language);
+    return language;
+  }
+
+  getAppSettings(): AppSettings {
+    const raw = this.getPreference('app_settings', '');
+    let parsed: unknown = {};
+    if (raw) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = {};
+      }
+    }
+    const normalized = normalizeAppSettings(parsed);
+    // Keep defaultLanguage aligned with authoritative default_project_language preference
+    normalized.general.defaultLanguage = this.getDefaultProjectLanguage();
+    return normalized;
+  }
+
+  setAppSettings(nextSettings: unknown): AppSettings {
+    const normalized = normalizeAppSettings(nextSettings);
+    this.setPreference('app_settings', JSON.stringify(normalized));
+    this.setPreference('default_project_language', normalized.general.defaultLanguage);
+    return normalized;
   }
 
   /**
@@ -601,7 +682,20 @@ export class DatabaseManager {
    * Create a new project in the database.
    */
   createProject(initialProject?: ScriptProject, ownerId?: string | null): ScriptProject {
-    const project = initialProject || createDefaultProject();
+    let project: ScriptProject;
+    if (initialProject) {
+      project = initialProject;
+    } else {
+      const appSettings = this.getAppSettings();
+      project = createDefaultProject(appSettings.general.defaultLanguage);
+      project.settings.paperSize = appSettings.general.paperSize;
+      project.settings.showWordCount = appSettings.general.showWordCount;
+      const writerMeta = buildTitlePageMetadataFromWriter(appSettings.writer);
+      project.metadata = {
+        ...project.metadata,
+        ...writerMeta,
+      };
+    }
     const now = new Date().toISOString();
     const normalizedOwnerId = ownerId ?? null;
 
@@ -1393,8 +1487,8 @@ export class DatabaseManager {
               .all() as any[];
 
             const insertDict = this.db.prepare(`
-              INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, notes, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?)
+              INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, language, notes, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)
             `);
 
             for (const entry of backupDictEntries) {
@@ -1402,6 +1496,7 @@ export class DatabaseManager {
                 entry.id,
                 entry.gurmukhi,
                 entry.aliases_json,
+                normalizeCustomDictLanguage(entry.language),
                 entry.notes || null,
                 entry.created_at,
                 entry.updated_at
@@ -1478,11 +1573,12 @@ export class DatabaseManager {
               .all() as any[];
 
             const upsertDict = this.db.prepare(`
-              INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, notes, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?)
+              INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, language, notes, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 gurmukhi = excluded.gurmukhi,
                 aliases_json = excluded.aliases_json,
+                language = excluded.language,
                 notes = excluded.notes,
                 updated_at = excluded.updated_at
             `);
@@ -1492,6 +1588,7 @@ export class DatabaseManager {
                 entry.id,
                 entry.gurmukhi,
                 entry.aliases_json,
+                normalizeCustomDictLanguage(entry.language),
                 entry.notes || null,
                 entry.created_at,
                 entry.updated_at
@@ -1516,12 +1613,13 @@ export class DatabaseManager {
   getCustomDictionaryEntries(): CustomDictionaryEntry[] {
     const rows = this.db
       .prepare(
-        'SELECT id, gurmukhi, aliases_json, notes, created_at, updated_at FROM custom_dictionary ORDER BY gurmukhi COLLATE NOCASE ASC'
+        'SELECT id, gurmukhi, aliases_json, language, notes, created_at, updated_at FROM custom_dictionary ORDER BY gurmukhi COLLATE NOCASE ASC'
       )
       .all() as Array<{
         id: string;
         gurmukhi: string;
         aliases_json: string;
+        language?: string | null;
         notes: string | null;
         created_at: number;
         updated_at: number;
@@ -1538,6 +1636,7 @@ export class DatabaseManager {
         id: r.id,
         gurmukhi: r.gurmukhi,
         aliases: Array.isArray(aliases) ? aliases : [],
+        language: normalizeCustomDictLanguage(r.language),
         notes: r.notes || undefined,
         createdAt: Number(r.created_at) || Date.now(),
         updatedAt: Number(r.updated_at) || Date.now(),
@@ -1548,13 +1647,14 @@ export class DatabaseManager {
   getCustomDictionaryEntry(id: string): CustomDictionaryEntry | null {
     const row = this.db
       .prepare(
-        'SELECT id, gurmukhi, aliases_json, notes, created_at, updated_at FROM custom_dictionary WHERE id = ?'
+        'SELECT id, gurmukhi, aliases_json, language, notes, created_at, updated_at FROM custom_dictionary WHERE id = ?'
       )
       .get(id) as
       | {
           id: string;
           gurmukhi: string;
           aliases_json: string;
+          language?: string | null;
           notes: string | null;
           created_at: number;
           updated_at: number;
@@ -1574,6 +1674,7 @@ export class DatabaseManager {
       id: row.id,
       gurmukhi: row.gurmukhi,
       aliases: Array.isArray(aliases) ? aliases : [],
+      language: normalizeCustomDictLanguage(row.language),
       notes: row.notes || undefined,
       createdAt: Number(row.created_at) || Date.now(),
       updatedAt: Number(row.updated_at) || Date.now(),
@@ -1582,6 +1683,7 @@ export class DatabaseManager {
 
   saveCustomDictionaryEntry(entry: CustomDictionaryEntry): void {
     const aliasesJson = JSON.stringify(entry.aliases || []);
+    const language = normalizeCustomDictLanguage(entry.language);
     const notes = entry.notes?.trim() || null;
     const now = Date.now();
     const createdAt = entry.createdAt || now;
@@ -1589,15 +1691,16 @@ export class DatabaseManager {
 
     this.db
       .prepare(`
-        INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, notes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, language, notes, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           gurmukhi = excluded.gurmukhi,
           aliases_json = excluded.aliases_json,
+          language = excluded.language,
           notes = excluded.notes,
           updated_at = excluded.updated_at
       `)
-      .run(entry.id, entry.gurmukhi, aliasesJson, notes, createdAt, updatedAt);
+      .run(entry.id, entry.gurmukhi, aliasesJson, language, notes, createdAt, updatedAt);
   }
 
   deleteCustomDictionaryEntry(id: string): boolean {
@@ -1617,11 +1720,12 @@ export class DatabaseManager {
     let failed = 0;
 
     const upsertStmt = this.db.prepare(`
-      INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, notes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, language, notes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         gurmukhi = excluded.gurmukhi,
         aliases_json = excluded.aliases_json,
+        language = excluded.language,
         notes = excluded.notes,
         updated_at = excluded.updated_at
     `);
@@ -1642,12 +1746,21 @@ export class DatabaseManager {
           }
           const exists = checkStmt.get(item.id);
           const aliasesJson = JSON.stringify(item.aliases);
+          const language = normalizeCustomDictLanguage(item.language);
           const notes = item.notes?.trim() || null;
           const now = Date.now();
           const createdAt = item.createdAt || now;
           const updatedAt = item.updatedAt || now;
 
-          upsertStmt.run(item.id, item.gurmukhi, aliasesJson, notes, createdAt, updatedAt);
+          upsertStmt.run(
+            item.id,
+            item.gurmukhi,
+            aliasesJson,
+            language,
+            notes,
+            createdAt,
+            updatedAt
+          );
           if (exists) {
             updated++;
           } else {

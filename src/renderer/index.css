@@ -3,13 +3,17 @@
 @import './styles/components.css';
 @import './styles/themes.css';
 @import './styles/motion.css';
+@import './styles/vkb-tokens.css';
+@import './styles/vkb.css';
 @import './styles/toolrail.css';
 @import './styles/auth.css';
 @import './styles/panel.css';
+@import './styles/settings-window.css';
 @import './styles/export.css';
 @import './styles/export-refine.css';
 @import './styles/dropdown.css';
 @import './styles/welcome.css';
+@import './styles/tabs.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -64,7 +68,7 @@
   min-height: 8in;
   cursor: text;
   outline: none;
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 16px;
   line-height: var(--screenplay-line-pitch, 20px);
   text-rendering: optimizeLegibility;
@@ -90,7 +94,7 @@
 .screenplay-block {
   min-height: var(--screenplay-line-pitch, 20px);
   position: relative;
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 16px;
   line-height: var(--screenplay-line-pitch, 20px);
   text-rendering: optimizeLegibility;
@@ -122,7 +126,7 @@
   color: var(--page-text);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 20px 56px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   border-radius: var(--radius-sm);
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 16px;
   line-height: var(--screenplay-line-pitch, 20px);
   text-rendering: optimizeLegibility;
@@ -231,7 +235,7 @@
   position: absolute;
   top: 48px; /* 0.5in = 48px from top edge of page */
   right: 1.0in; /* 1.0in from right edge of page */
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 16px;
   line-height: var(--screenplay-line-pitch, 20px);
   color: var(--text-secondary);
@@ -244,7 +248,7 @@
 }
 
 .screenplay-page-break__number {
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 16px;
   color: var(--text-secondary);
   user-select: none;
@@ -280,7 +284,7 @@
 
 .screenplay-more-continuation {
   text-align: center;
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 12pt;
   line-height: 18pt;
   color: var(--text-primary);
@@ -291,7 +295,7 @@
 }
 
 .screenplay-contd-continuation {
-  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', monospace;
+  font-family: 'Courier Prime', 'Noto Sans Gurmukhi', 'Noto Sans Devanagari', monospace;
   font-size: 12pt;
   line-height: 18pt;
   font-weight: bold;

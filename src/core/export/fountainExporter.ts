@@ -16,6 +16,13 @@ export function hasGurmukhi(text: string): boolean {
 }
 
 /**
+ * Checks if text contains Devanagari (Hindi) Unicode characters (U+0900 - U+097F)
+ */
+export function hasDevanagari(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text);
+}
+
+/**
  * Exports a ScriptDraft to Fountain screenplay format.
  * Uses '@' for Gurmukhi character cues and '.' for non-standard scene headings (TM-16).
  */
@@ -53,8 +60,8 @@ export function exportToFountain(draft: ScriptDraft, metadata?: TitleMetadata): 
       }
 
       case 'character': {
-        // Gurmukhi has no uppercase; force with '@' per TM-16 and Fountain spec
-        if (hasGurmukhi(text) || !LATIN_UPPERCASE_ONLY.test(text)) {
+        // Gurmukhi & Devanagari have no uppercase; force with '@' per TM-16 and Fountain spec
+        if (hasGurmukhi(text) || hasDevanagari(text) || !LATIN_UPPERCASE_ONLY.test(text)) {
           parts.push(`@${text}`);
         } else {
           parts.push(text.toUpperCase());

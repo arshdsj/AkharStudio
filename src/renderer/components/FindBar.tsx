@@ -8,6 +8,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Search, Replace, ChevronDown, ChevronUp, X, CaseSensitive, WholeWord } from 'lucide-react';
 import { TransliteratedInput, TransliteratedInputHandle } from './TransliteratedInput';
+import { useI18n } from '../context/I18nContext';
 
 export interface FindBarProps {
   isOpen: boolean;
@@ -26,7 +27,7 @@ export interface FindBarProps {
   onFindPrev: () => void;
   onReplace?: () => void;
   onReplaceAll?: () => void;
-  inputMode?: 'pa' | 'en';
+  inputMode?: 'pa' | 'hi' | 'en';
 }
 
 export const FindBar: React.FC<FindBarProps> = ({
@@ -48,6 +49,7 @@ export const FindBar: React.FC<FindBarProps> = ({
   onReplaceAll,
   inputMode = 'pa',
 }) => {
+  const { t } = useI18n();
   const findInputRef = useRef<TransliteratedInputHandle>(null);
   const replaceInputRef = useRef<TransliteratedInputHandle>(null);
 
@@ -134,7 +136,7 @@ export const FindBar: React.FC<FindBarProps> = ({
           value={query}
           onChange={onQueryChange}
           onKeyDown={handleFindKeyDown}
-          placeholder="Find in script..."
+          placeholder={t('find.placeholder')}
           ariaLabel="Search term in script"
           inputMode={inputMode}
           className="w-40 bg-transparent text-xs focus:outline-none"
@@ -152,7 +154,7 @@ export const FindBar: React.FC<FindBarProps> = ({
           value={replaceText}
           onChange={onReplaceTextChange || (() => {})}
           onKeyDown={handleReplaceKeyDown}
-          placeholder="Replace with..."
+          placeholder={t('find.replacePlaceholder')}
           ariaLabel="Replacement text"
           inputMode={inputMode}
           className="w-40 bg-transparent text-xs focus:outline-none"

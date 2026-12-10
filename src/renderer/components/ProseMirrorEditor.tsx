@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef, useState, useCallback, useImperativeHandle } from 'react';
-import { EditorState, Transaction, Selection, Plugin, PluginKey } from 'prosemirror-state';
+import { EditorState, Transaction, Selection, AllSelection, Plugin, PluginKey } from 'prosemirror-state';
 import { EditorView, Decoration, DecorationSet } from 'prosemirror-view';
 import { history, undo as pmUndo, redo as pmRedo } from 'prosemirror-history';
 import { toggleMark } from 'prosemirror-commands';
@@ -12,7 +12,12 @@ import { Mark, Fragment, Slice, Node as PMNode } from 'prosemirror-model';
 
 import { screenplaySchema } from '../../core/editor/schema';
 import { createScreenplayKeymap } from '../../core/editor/keymap';
-import { handleScreenplayBackspace, setBlockType as setScreenplayBlockType } from '../../core/editor/commands';
+import {
+  handleScreenplayBackspace,
+  handleScreenplayEnter,
+  handleScreenplayTab,
+  setBlockType as setScreenplayBlockType,
+} from '../../core/editor/commands';
 import { draftToProseMirrorDoc, proseMirrorDocToDraft } from '../../core/editor/documentAdapter';
 import { generateId } from '../../core/model/ProjectModel';
 import {
@@ -28,11 +33,16 @@ import {
   transliterationPluginKey,
 } from '../../core/editor/transliterationPlugin';
 import { defaultTransliterator } from '../../core/transliteration/defaultEngine';
+import { defaultHindiTransliterator } from '../../core/hindi/defaultHindiEngine';
 import { isLikelyRomanPunjabi } from '../../core/transliteration/textConverter';
 import {
   createVirtualKeyboardPlugin,
   insertVirtualKeyOutput,
 } from '../../core/editor/virtualKeyboardPlugin';
+import {
+  createSpellcheckPlugin,
+  ensureHindiSpellcheckerLoaded,
+} from '../../core/editor/spellcheckPlugin';
 import {
   createSearchPlugin,
   setSearchQuery,
@@ -91,6 +101,10 @@ export interface ProseMirrorEditorHandle {
   hasSelection: () => boolean;
   insertKeyOutput: (output: KeyOutput) => void;
   backspace: () => void;
+  deleteForward?: () => void;
+  enter?: () => void;
+  tab?: () => void;
+  navigateArrow?: (dir: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => void;
   getSelectedBlocks: () => ScreenplayBlock[] | null;
   setSearch: (query: string, caseSensitive?: boolean, wholeWord?: boolean) => void;
   findNext: () => void;
@@ -112,6 +126,10 @@ export interface ProseMirrorEditorHandle {
   syncWithDraft?: (newDraft: ScriptDraft) => void;
   undo?: () => boolean;
   redo?: () => boolean;
+  selectAll?: () => void;
+  copySelection?: () => Promise<void>;
+  cutSelection?: () => Promise<void>;
+  pasteFromClipboard?: () => Promise<void>;
 }
 
 export interface PaginationEngineStatus {
@@ -124,7 +142,7 @@ interface ProseMirrorEditorProps {
   draft: ScriptDraft;
   onDraftChange: (updatedDraft: ScriptDraft, options?: { isLineCompleted?: boolean }) => void;
   contdSetting: ContdSetting;
-  inputMode: 'pa' | 'en';
+  inputMode: 'pa' | 'hi' | 'en';
   isVirtualKeyboardOpen?: boolean;
   keyboardHeight?: number;
   onToggleVirtualKeyboard?: () => void;
@@ -134,6 +152,7 @@ interface ProseMirrorEditorProps {
   onActiveBlockChange: (block: ScreenplayBlock | null, isMixed?: boolean) => void;
   highlightCharacters?: HighlightCharactersSetting;
   paperSize?: PaperSize;
+  spellcheck?: boolean;
   isModalOpen?: boolean;
   onSearchStateChange?: (state: SearchState) => void;
   onDetectRomanPunjabiPaste?: (text: string) => void;
@@ -160,6 +179,7 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
       onActiveBlockChange,
       highlightCharacters,
       paperSize = 'a4',
+      spellcheck = false,
       isModalOpen = false,
       onSearchStateChange,
       onDetectRomanPunjabiPaste,
@@ -192,6 +212,22 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
 
     const inputModeRef = useRef(inputMode);
     inputModeRef.current = inputMode;
+    const spellcheckRef = useRef(spellcheck);
+    spellcheckRef.current = spellcheck;
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view || (view as any).isDestroyed) return;
+      if (spellcheck) {
+        void ensureHindiSpellcheckerLoaded(() => {
+          const v = viewRef.current;
+          if (v && !(v as any).isDestroyed) {
+            v.dispatch(v.state.tr.setMeta('spellcheckLoaded', true));
+          }
+        });
+      }
+      view.dispatch(view.state.tr.setMeta('spellcheckToggle', spellcheck));
+    }, [spellcheck]);
 
     const contdSettingRef = useRef(contdSetting);
     contdSettingRef.current = contdSetting;
@@ -405,7 +441,7 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
       insertText: (text: string) => {
         const view = viewRef.current;
         if (!view) return;
-        insertVirtualKeyOutput(view, text);
+        insertVirtualKeyOutput(view, text, inputModeRef.current === 'hi' ? 'hi' : 'pa');
         view.focus();
       },
       insertConvertedText: (text: string, mode: 'cursor' | 'replace-all' = 'cursor') => {
@@ -472,13 +508,79 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
       insertKeyOutput: (output: KeyOutput) => {
         const view = viewRef.current;
         if (!view) return;
-        insertVirtualKeyOutput(view, output);
+        insertVirtualKeyOutput(view, output, inputModeRef.current === 'hi' ? 'hi' : 'pa');
         view.focus();
       },
       backspace: () => {
         const view = viewRef.current;
         if (!view) return;
         handleScreenplayBackspace(view.state, view.dispatch);
+        view.focus();
+      },
+      deleteForward: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        const { state, dispatch } = view;
+        const { from, to, empty } = state.selection;
+        if (!empty) {
+          dispatch(state.tr.delete(from, to).scrollIntoView());
+        } else if (from < state.doc.content.size) {
+          const $from = state.doc.resolve(from);
+          const textAfter = $from.parent.textBetween($from.parentOffset, $from.parent.content.size, undefined, ' ');
+          if (textAfter.length > 0) {
+            let delLen = 1;
+            if (typeof Intl !== 'undefined' && (Intl as any).Segmenter) {
+              const seg = new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' });
+              const first = seg.segment(textAfter)[Symbol.iterator]().next();
+              if (!first.done && first.value?.segment) {
+                delLen = first.value.segment.length;
+              }
+            }
+            dispatch(state.tr.delete(from, from + delLen).scrollIntoView());
+          } else {
+            const nextPos = Math.min(state.doc.content.size, from + 2);
+            if (nextPos > from) {
+              dispatch(state.tr.delete(from, nextPos).scrollIntoView());
+            }
+          }
+        }
+        view.focus();
+      },
+      enter: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        handleScreenplayEnter(view.state, view.dispatch);
+        view.focus();
+      },
+      tab: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        handleScreenplayTab(view.state, view.dispatch);
+        view.focus();
+      },
+      navigateArrow: (dir: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => {
+        const view = viewRef.current;
+        if (!view) return;
+        const { state, dispatch } = view;
+        const { head } = state.selection;
+        let targetPos = head;
+        if (dir === 'ArrowLeft') {
+          targetPos = Math.max(1, head - 1);
+        } else if (dir === 'ArrowRight') {
+          targetPos = Math.min(state.doc.content.size - 1, head + 1);
+        } else if (dir === 'ArrowUp') {
+          const $pos = state.doc.resolve(head);
+          const blockStart = $pos.before($pos.depth);
+          targetPos = Math.max(1, blockStart - 1);
+        } else if (dir === 'ArrowDown') {
+          const $pos = state.doc.resolve(head);
+          const blockEnd = $pos.after($pos.depth);
+          targetPos = Math.min(state.doc.content.size - 1, blockEnd + 1);
+        }
+        const sel = Selection.near(
+          state.doc.resolve(Math.max(0, Math.min(state.doc.content.size, targetPos)))
+        );
+        dispatch(state.tr.setSelection(sel).scrollIntoView());
         view.focus();
       },
       getSelectedBlocks: () => {
@@ -670,6 +772,60 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
         if (!view) return false;
         return pmRedo(view.state, view.dispatch);
       },
+      selectAll: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        const { state, dispatch } = view;
+        dispatch(state.tr.setSelection(new AllSelection(state.doc)));
+        view.focus();
+      },
+      copySelection: async () => {
+        const view = viewRef.current;
+        if (!view) return;
+        const { from, to, empty } = view.state.selection;
+        if (empty) return;
+        const text = view.state.doc.textBetween(from, to, '\n', ' ');
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+          }
+        } catch {
+          // ignore clipboard permission errors in headless environments
+        }
+        view.focus();
+      },
+      cutSelection: async () => {
+        const view = viewRef.current;
+        if (!view) return;
+        const { from, to, empty } = view.state.selection;
+        if (empty) return;
+        const text = view.state.doc.textBetween(from, to, '\n', ' ');
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+          }
+        } catch {
+          // ignore
+        }
+        view.dispatch(view.state.tr.delete(from, to).scrollIntoView());
+        view.focus();
+      },
+      pasteFromClipboard: async () => {
+        const view = viewRef.current;
+        if (!view) return;
+        try {
+          if (navigator.clipboard?.readText) {
+            const text = await navigator.clipboard.readText();
+            if (text) {
+              const { from, to } = view.state.selection;
+              view.dispatch(view.state.tr.insertText(text, from, to).scrollIntoView());
+            }
+          }
+        } catch {
+          // ignore
+        }
+        view.focus();
+      },
     }));
 
     const highlightSettingRef = useRef(highlightCharacters);
@@ -684,6 +840,7 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
     const translitPluginRef = useRef<Plugin | null>(null);
     const vkPluginRef = useRef<Plugin | null>(null);
     const characterHighlightPluginRef = useRef<Plugin | null>(null);
+    const spellcheckPluginRef = useRef<Plugin | null>(null);
     const searchPluginRef = useRef<Plugin | null>(null);
     const keymapPluginRef = useRef<Plugin | null>(null);
 
@@ -743,6 +900,7 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
           translitPluginRef.current!,
           vkPluginRef.current!,
           characterHighlightPluginRef.current!,
+          spellcheckPluginRef.current!,
           paginationPlugin,
           searchPluginRef.current!,
           keymapPluginRef.current!,
@@ -814,7 +972,9 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
       const view = viewRef.current;
       if (!view) return;
 
-      commitTransliterationCandidate(view, candidate, defaultTransliterator);
+      const activeTransliterator =
+        inputModeRef.current === 'hi' ? defaultHindiTransliterator : defaultTransliterator;
+      commitTransliterationCandidate(view, candidate, activeTransliterator);
       view.focus();
     }, []);
 
@@ -837,7 +997,9 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
 
       if (!vkPluginRef.current) {
         vkPluginRef.current = createVirtualKeyboardPlugin({
-          isVirtualKeyboardActive: () => isVirtualKeyboardOpenRef.current,
+          isVirtualKeyboardActive: () =>
+            isVirtualKeyboardOpenRef.current && inputModeRef.current !== 'en',
+          getScriptMode: () => (inputModeRef.current === 'hi' ? 'hi' : 'pa'),
           onShiftChange: (isShift) => {
             onShiftChangeRef.current?.(isShift);
           },
@@ -923,6 +1085,21 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
         keymapPluginRef.current = createScreenplayKeymap();
       }
 
+      if (!spellcheckPluginRef.current) {
+        spellcheckPluginRef.current = createSpellcheckPlugin({
+          isEnabled: () => spellcheckRef.current,
+        });
+      }
+
+      if (spellcheckRef.current) {
+        void ensureHindiSpellcheckerLoaded(() => {
+          const v = viewRef.current;
+          if (v && !(v as any).isDestroyed) {
+            v.dispatch(v.state.tr.setMeta('spellcheckLoaded', true));
+          }
+        });
+      }
+
       const paginationPlugin = buildPaginationPlugin(useUnifiedPagination, paperSize, contdSetting);
 
       let state = EditorState.create({
@@ -933,6 +1110,7 @@ export const ProseMirrorEditor = React.forwardRef<ProseMirrorEditorHandle, Prose
           translitPluginRef.current!,
           vkPluginRef.current!,
           characterHighlightPluginRef.current!,
+          spellcheckPluginRef.current!,
           paginationPlugin,
           searchPluginRef.current!,
           keymapPluginRef.current!,

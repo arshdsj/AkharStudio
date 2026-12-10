@@ -191,8 +191,8 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
     });
   });
 
-  describe('HeaderRow2: Draft Tabs, Close Options and Paper Formats', () => {
-    it('renders draft tabs with close buttons on non-main drafts', () => {
+  describe('HeaderRow2: Draft Tabs, Close Options and Title Page Shortcut', () => {
+    it('renders draft tabs with close buttons on non-main drafts and Title Page shortcut', () => {
       const drafts: ScriptDraft[] = [
         {
           id: 'draft_1',
@@ -212,7 +212,7 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
         },
       ];
 
-      const onPaperSizeChange = vi.fn();
+      const onToggleTitlePage = vi.fn();
       const onSelectDraft = vi.fn();
       const onCreateDraft = vi.fn();
       const onDeleteDraft = vi.fn();
@@ -224,8 +224,9 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
           onSelectDraft={onSelectDraft}
           onCreateDraft={onCreateDraft}
           onDeleteDraft={onDeleteDraft}
-          paperSize="letter"
-          onPaperSizeChange={onPaperSizeChange}
+          hasActiveProject={true}
+          isTitlePageExpanded={false}
+          onToggleTitlePage={onToggleTitlePage}
           zoom={100}
           onZoomChange={vi.fn()}
           onOpenExport={vi.fn()}
@@ -237,18 +238,20 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
       expect(screen.getByText('Master Draft')).toBeInTheDocument();
       expect(screen.getByText('Revision 2')).toBeInTheDocument();
 
-      // Paper toggle
-      const a4Btn = screen.getByText('A4');
-      fireEvent.click(a4Btn);
-      expect(onPaperSizeChange).toHaveBeenCalledWith('a4');
+      // Title Page shortcut replaces paper-format shortcut
+      expect(screen.queryByRole('radiogroup', { name: /Paper format/i })).not.toBeInTheDocument();
+      const titlePageBtn = screen.getByRole('button', { name: 'Title Page' });
+      expect(titlePageBtn).toBeEnabled();
+      fireEvent.click(titlePageBtn);
+      expect(onToggleTitlePage).toHaveBeenCalledTimes(1);
 
       // + Draft button
-      const addDraftBtn = screen.getByTitle(/Create new draft/i);
+      const addDraftBtn = screen.getByLabelText(/New version/i);
       fireEvent.click(addDraftBtn);
       expect(onCreateDraft).toHaveBeenCalledTimes(1);
 
       // Close button for Revision 2
-      const closeBtn = screen.getByTitle(/Close and remove draft "Revision 2"/i);
+      const closeBtn = screen.getByLabelText(/Close Revision 2/i);
       expect(closeBtn).toBeInTheDocument();
       fireEvent.click(closeBtn);
       expect(onDeleteDraft).toHaveBeenCalledWith('draft_2');
@@ -291,17 +294,18 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
       );
 
       expect(screen.getByText('ਪੰਜਾਬੀ')).toBeInTheDocument();
-      expect(screen.getByText('English')).toBeInTheDocument();
+      const englishMatches = screen.getAllByText('English');
+      expect(englishMatches.length).toBeGreaterThanOrEqual(1);
 
-      // Click English button
-      const enBtn = screen.getByText('English').closest('button');
+      // Click English button in Tools panel
+      const enBtn = englishMatches[0].closest('button');
       if (enBtn) fireEvent.click(enBtn);
       expect(onToggleInputMode).toHaveBeenCalled();
     });
 
-    it('renders ds-switch toggles for word count and character highlighting', () => {
-      const onToggleWordCount = vi.fn();
+    it('renders ds-switch toggle for character highlighting in Tools tab and Settings entry at bottom', () => {
       const onHighlightCharactersSettingChange = vi.fn();
+      const onOpenSettings = vi.fn();
 
       render(
         <LeftSidebar
@@ -314,23 +318,21 @@ describe('Phase 1 UI Components (W1b Acceptance Gates)', () => {
           contdSetting="unasked"
           onContdSettingChange={vi.fn()}
           showWordCount={true}
-          onToggleWordCount={onToggleWordCount}
+          onToggleWordCount={vi.fn()}
           highlightCharactersSetting={{ enabled: false, color: '#a78bfa', selectedCharacters: [] }}
           onHighlightCharactersSettingChange={onHighlightCharactersSettingChange}
           onOpenCustomDictionary={vi.fn()}
           onOpenHelp={vi.fn()}
           onOpenDiagnostics={vi.fn()}
           onOpenLibrary={vi.fn()}
+          onOpenSettings={onOpenSettings}
           draft={dummyDraft}
         />
       );
 
-      // Verify word count switch in Settings tab (relocated in Phase 4)
-      fireEvent.click(screen.getByRole('tab', { name: /Settings/i }));
-      const wordCountSwitch = screen.getByRole('switch', { name: /Show word count/i }) as HTMLInputElement;
-      expect(wordCountSwitch.checked).toBe(true);
-      fireEvent.click(wordCountSwitch);
-      expect(onToggleWordCount).toHaveBeenCalledWith(false);
+      // Verify Settings entry opens standalone Settings window
+      fireEvent.click(screen.getByTestId('sidebar-settings-entry'));
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
       // Verify character highlighting switch in Tools tab
       fireEvent.click(screen.getByRole('tab', { name: /Tools/i }));

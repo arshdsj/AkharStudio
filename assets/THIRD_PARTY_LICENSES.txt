@@ -1,0 +1,23 @@
+AKHAR STUDIO — THIRD-PARTY SOFTWARE, FONTS & DICTIONARY LICENSES
+=================================================================
+
+1. Noto Sans Devanagari (v2.007) & Noto Serif Devanagari (v2.006)
+   Source: Google Fonts (https://github.com/google/fonts / notofonts/devanagari)
+   License: SIL Open Font License (OFL) Version 1.1
+
+2. Noto Sans Gurmukhi (v2.004) & Courier Prime (v3.018)
+   Source: Google Fonts / Quote-Unquote Apps
+   License: SIL Open Font License (OFL) Version 1.1
+
+3. Hindi Hunspell Dictionary (hi_IN.aff, hi_IN.dic)
+   Source: LibreOffice Dictionaries / Shreeshrii/hindi-hunspell
+           (derived from GNU Aspell 0.60 Hindi Dictionary by Janabhaaratii Team)
+   License: GNU General Public License (GPL) Version 2.0 or later
+
+4. Hindi Runtime Lexicon & Phrases (assets/data/hindi_lexicon.json, hindi_phrases.json)
+   Source: Derived from AI4Bharat IndicCorpV2 (hin_Deva split, ~6.0B tokens)
+   License: Creative Commons Zero (CC0 1.0 Universal / Public Domain Dedication)
+
+5. nspell (v2.1.5)
+   Source: https://github.com/wooorm/nspell
+   License: MIT License

@@ -6,6 +6,8 @@
 import { Plugin, PluginKey } from 'prosemirror-state';
 import { EditorView, Decoration, DecorationSet } from 'prosemirror-view';
 import { GurmukhiTransliterator, SuggestionDetail } from '../transliteration/engine';
+import { HindiTransliterator } from '../hindi/transliterator';
+import { defaultHindiTransliterator } from '../hindi/defaultHindiEngine';
 import { DiagnosticRecorder, globalDiagnosticRecorder } from '../diagnostics/diagnosticRecorder';
 
 export interface TransliterationState {
@@ -17,7 +19,7 @@ export interface TransliterationState {
   lastCommitted: { roman: string; gurmukhi: string; pos: number } | null;
   coords: { top: number; left: number; bottom?: number; right?: number } | null;
   isComposingIME: boolean; // Native OS IME composition flag (DEC-011)
-  mode: 'pa' | 'en'; // Active input mode
+  mode: 'pa' | 'hi' | 'en'; // Active input mode
   anchorPos: number | null; // Document position where uncommitted buffer starts
 }
 
@@ -30,7 +32,7 @@ export const transliterationPluginKey = new PluginKey<TransliterationState>('tra
 export function commitTransliterationCandidate(
   view: EditorView,
   candidate: string,
-  transliterator: GurmukhiTransliterator,
+  transliterator: GurmukhiTransliterator | HindiTransliterator,
   recorder: DiagnosticRecorder = globalDiagnosticRecorder
 ) {
   const pluginState = transliterationPluginKey.getState(view.state);
@@ -69,9 +71,10 @@ export function commitTransliterationCandidate(
 export function createTransliterationPlugin(
   transliterator: GurmukhiTransliterator,
   onStateChange: (state: TransliterationState) => void,
-  getMode?: () => 'pa' | 'en',
+  getMode?: () => 'pa' | 'hi' | 'en',
   recorder: DiagnosticRecorder = globalDiagnosticRecorder,
-  isVirtualKeyboardActive?: () => boolean
+  isVirtualKeyboardActive?: () => boolean,
+  hindiTransliterator: HindiTransliterator = defaultHindiTransliterator
 ) {
   let pluginState: TransliterationState = {
     isActive: false,
@@ -540,26 +543,42 @@ export function createTransliterationPlugin(
             if (newBuf.length === 0) {
               updateAndNotify({ isActive: false, romanBuffer: '', candidates: [], anchorPos: null }, view);
             } else {
-              const detailed = transliterator.suggestWithDetails(newBuf, 5);
-              const newCands = [...detailed.candidates];
-              if (!newBuf.startsWith('{') && !newCands.includes(newBuf)) {
-                newCands.push(newBuf);
+              if (currentMode === 'hi') {
+                const hiCands = hindiTransliterator.suggest(newBuf, 5);
+                const newCands = [...hiCands];
+                if (!newBuf.startsWith('{') && !newCands.includes(newBuf)) {
+                  newCands.push(newBuf);
+                }
+                updateAndNotify({
+                  romanBuffer: newBuf,
+                  candidates: newCands,
+                  candidateDetails: [],
+                  selectedIndex: 0,
+                  mode: 'hi',
+                }, view);
+              } else {
+                const detailed = transliterator.suggestWithDetails(newBuf, 5);
+                const newCands = [...detailed.candidates];
+                if (!newBuf.startsWith('{') && !newCands.includes(newBuf)) {
+                  newCands.push(newBuf);
+                }
+                if (recorder && recorder.isRecording()) {
+                  recorder.recordSuggest(
+                    newBuf,
+                    newBuf.toLowerCase(),
+                    detailed.candidates,
+                    detailed.details,
+                    detailed.rawCandidatesCount
+                  );
+                }
+                updateAndNotify({
+                  romanBuffer: newBuf,
+                  candidates: newCands,
+                  candidateDetails: detailed.details,
+                  selectedIndex: 0,
+                  mode: 'pa',
+                }, view);
               }
-              if (recorder && recorder.isRecording()) {
-                recorder.recordSuggest(
-                  newBuf,
-                  newBuf.toLowerCase(),
-                  detailed.candidates,
-                  detailed.details,
-                  detailed.rawCandidatesCount
-                );
-              }
-              updateAndNotify({
-                romanBuffer: newBuf,
-                candidates: newCands,
-                candidateDetails: detailed.details,
-                selectedIndex: 0,
-              }, view);
             }
             return true;
           }
@@ -588,20 +607,28 @@ export function createTransliterationPlugin(
               ? pluginState.anchorPos
               : view.state.selection.from;
           const newBuffer = (pluginState.isActive ? pluginState.romanBuffer : '') + event.key;
-          const detailed = transliterator.suggestWithDetails(newBuffer, 5);
-          const candidates = [...detailed.candidates];
-          if (!newBuffer.startsWith('{') && !candidates.includes(newBuffer)) {
-            candidates.push(newBuffer);
+          let candidates: string[] = [];
+          let candidateDetails: SuggestionDetail[] = [];
+
+          if (currentMode === 'hi') {
+            candidates = [...hindiTransliterator.suggest(newBuffer, 5)];
+          } else {
+            const detailed = transliterator.suggestWithDetails(newBuffer, 5);
+            candidates = [...detailed.candidates];
+            candidateDetails = detailed.details;
+            if (recorder && recorder.isRecording()) {
+              recorder.recordSuggest(
+                newBuffer,
+                newBuffer.toLowerCase(),
+                detailed.candidates,
+                detailed.details,
+                detailed.rawCandidatesCount
+              );
+            }
           }
 
-          if (recorder && recorder.isRecording()) {
-            recorder.recordSuggest(
-              newBuffer,
-              newBuffer.toLowerCase(),
-              detailed.candidates,
-              detailed.details,
-              detailed.rawCandidatesCount
-            );
+          if (!newBuffer.startsWith('{') && !candidates.includes(newBuffer)) {
+            candidates.push(newBuffer);
           }
 
           let coords: { top: number; left: number; bottom?: number; right?: number } | null = null;
@@ -633,7 +660,8 @@ export function createTransliterationPlugin(
             isActive: true,
             romanBuffer: newBuffer,
             candidates,
-            candidateDetails: detailed.details,
+            candidateDetails,
+            mode: currentMode,
             selectedIndex: 0,
             anchorPos: currentAnchor,
             coords,

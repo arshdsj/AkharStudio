@@ -15,7 +15,10 @@
 .ds-dropdown__meta  { margin-right: var(--space-1); color: var(--text-secondary); font-size: var(--text-xs); }
 
 /* Menu: same surface family as dialogs. Width follows the trigger, 4px below it. */
-.ds-dropdown__menu { position: absolute; z-index: 5; top: calc(100% + var(--space-1)); left: 0; right: 0; transform-origin: 50% 0; }
+.ds-dropdown__menu { position: absolute; z-index: 60; top: calc(100% + var(--space-1)); left: 0; right: 0; transform-origin: 50% 0; }
+.ds-dropdown__menu--up { top: auto; bottom: calc(100% + var(--space-1)); transform-origin: 50% 100%; }
+.ds-dropdown__menu--right { left: auto; right: 0; min-width: 100%; width: max-content; }
+.ds-dropdown__menu--left { left: 0; right: auto; min-width: 100%; width: max-content; }
 .ds-dropdown__menu .ds-row { height: var(--h-md); }
 .ds-dropdown__menu .ds-row__meta { margin-left: auto; }
 .ds-dropdown__menu .ds-row.is-active { background: var(--surface-hover); }                 /* keyboard / pointer position */

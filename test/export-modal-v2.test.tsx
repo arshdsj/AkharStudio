@@ -32,6 +32,23 @@ const sampleScenes: ExportSceneItem[] = [
 describe('ExportModal v2 — Stage 1 UI & Interactions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    HTMLCanvasElement.prototype.getContext = vi.fn().mockReturnValue({
+      font: '',
+      measureText: vi.fn().mockImplementation(function (this: { font: string }, text: string) {
+        if (this.font.includes('__AkharNonExistentFallbackFont__')) {
+          return { width: text.length * 4 };
+        }
+        return { width: text.length * 8 };
+      }),
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: {
+        ready: Promise.resolve(),
+        load: vi.fn().mockResolvedValue([]),
+        check: vi.fn().mockReturnValue(true),
+      },
+    });
   });
 
   afterEach(() => {

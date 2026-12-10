@@ -18,7 +18,20 @@ import {
 } from 'lucide-react';
 import { PaperSize, ScriptProject, ScreenplayBlock } from '../../types/screenplay';
 import { useModalTransition } from '../hooks/useModalTransition';
+import { useI18n } from '../context/I18nContext';
 import { extractScenes } from '../../core/model/sceneManager';
+import {
+  resolveAndPaginateExportDocument,
+  ResolvedExportDocument,
+} from '../../core/export/exportPipeline';
+import {
+  getTitlePagePreviewMetrics,
+  isValidTitleImageSource,
+  resolveTitlePageModel,
+} from '../../core/export/titlePageLayout';
+import { IFontMetricsProvider } from '../../core/layout/fontMetrics';
+import { PaginationResult, ScreenplayPage } from '../../core/layout/paginationEngine';
+import { normalizeCharacterName } from '../../core/editor/contd';
 
 export type ExportArea =
   | 'entire_script'
@@ -49,6 +62,7 @@ export interface ExportPdfOptions {
   highlightedBlocks?: ScreenplayBlock[];
   password?: string;
   preserveCharacterHighlights?: boolean;
+  resolvedExport?: ResolvedExportDocument;
 }
 
 interface ExportModalProps {
@@ -60,6 +74,7 @@ interface ExportModalProps {
   highlightedBlocks?: ScreenplayBlock[] | null;
   scenes?: ExportSceneItem[];
   enableOriginalPageRef?: boolean;
+  fontMetricsProvider?: IFontMetricsProvider;
   onBackToScript?: () => void;
   onExportPdf: (options: ExportPdfOptions) => void | Promise<void>;
   onExportText: (options?: ScopedExportOptions) => void | Promise<void>;
@@ -141,6 +156,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   highlightedBlocks = null,
   scenes: scenesProp,
   enableOriginalPageRef = false,
+  fontMetricsProvider,
   onBackToScript,
   onExportPdf,
   onExportText,
@@ -148,7 +164,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onExportNativeProject,
   onExportDatabaseBackup,
 }) => {
-  const safeTotalPages = Math.max(1, totalPages);
+  const { t } = useI18n();
+  const [fullPaginationResult, setFullPaginationResult] = useState<PaginationResult | null>(null);
+  const [resolvedExport, setResolvedExport] = useState<ResolvedExportDocument | null>(null);
+  const [paginationError, setPaginationError] = useState<string | null>(null);
+  const [titleImageError, setTitleImageError] = useState<boolean>(false);
+
+  const safeTotalPages = Math.max(
+    1,
+    fullPaginationResult?.totalPages ??
+      (resolvedExport?.paginationResult ? resolvedExport.totalPages : totalPages)
+  );
 
   const [paperSize, setPaperSize] = useState<PaperSize>(currentPaperSize);
   const [includeTitlePage, setIncludeTitlePage] = useState(true);
@@ -200,6 +226,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     setPaperSize(currentPaperSize);
   }, [currentPaperSize]);
+
+  useEffect(() => {
+    const rawImg = project?.metadata?.titleImageUrl?.trim();
+    if (rawImg && !isValidTitleImageSource(rawImg)) {
+      setTitleImageError(true);
+    } else {
+      setTitleImageError(false);
+    }
+  }, [isOpen, project?.metadata?.titleImageUrl]);
 
   useEffect(() => {
     if (isOpen) {
@@ -290,13 +325,132 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setPickerOpen(false);
   }, [projectId, activeDraftId]);
 
-  // Real scenes from prop or project activeDraft
+  // Shared renderer-side pagination for both Export Preview and Final PDF
+  useEffect(() => {
+    if (!isOpen || !project) {
+      setFullPaginationResult(null);
+      setResolvedExport(null);
+      setPaginationError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setPaginationError(null);
+
+    const runPagination = async () => {
+      try {
+        // 1. Always keep full-script pagination for the active paperSize so scenes & page ranges stay accurate
+        const fullRes = await resolveAndPaginateExportDocument({
+          project,
+          paperSize,
+          exportArea: 'entire_script',
+          includeTitlePage,
+          preserveCharacterHighlights,
+          fontMetricsProvider,
+        });
+        if (cancelled) return;
+        setFullPaginationResult(fullRes.paginationResult);
+
+        // 2. Resolve the exact export area (or reuse fullRes if entire_script / selected_pages)
+        let activeRes: ResolvedExportDocument;
+        if (exportArea === 'entire_script') {
+          activeRes = fullRes;
+        } else if (exportArea === 'selected_pages') {
+          activeRes = {
+            ...fullRes,
+            exportArea: 'selected_pages',
+            includeTitlePage: false,
+          };
+        } else {
+          activeRes = await resolveAndPaginateExportDocument({
+            project,
+            paperSize,
+            exportArea,
+            includeTitlePage,
+            preserveCharacterHighlights,
+            selectedSceneIds,
+            highlightedBlocks: highlightedBlocks || undefined,
+            fontMetricsProvider,
+          });
+        }
+        if (cancelled) return;
+        setResolvedExport(activeRes);
+        setPaginationError(null);
+      } catch (err) {
+        if (cancelled) return;
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to calculate accurate font metrics for PDF export.';
+        setResolvedExport(null);
+        setPaginationError(message);
+      }
+    };
+
+    void runPagination();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    project,
+    paperSize,
+    exportArea,
+    includeTitlePage,
+    preserveCharacterHighlights,
+    selectedSceneIds,
+    highlightedBlocks,
+    fontMetricsProvider,
+  ]);
+
+  // Keep endPage synced when paperSize changes and fullPaginationResult updates
+  useEffect(() => {
+    if (!isOpen) return;
+    if (fullPaginationResult) {
+      const maxPages = Math.max(1, fullPaginationResult.totalPages);
+      setEndPage((prev) => {
+        const prevNum = Number(prev);
+        if (!prev || prevNum > maxPages) return String(maxPages);
+        return prev;
+      });
+    }
+  }, [isOpen, paperSize, fullPaginationResult]);
+
+  // Real scenes from prop or project activeDraft (using real PaginationResult blockPageMap when available)
   const scenes: ExportSceneItem[] = useMemo(() => {
     if (scenesProp) return scenesProp;
     if (!activeDraft) return [];
     const extracted = extractScenes(activeDraft);
     const totalBlocks = Math.max(1, activeDraft.blocks?.length || 1);
+    const blockPageMap = fullPaginationResult?.blockPageMap;
+
     return extracted.map((sc) => {
+      if (blockPageMap && activeDraft.blocks) {
+        let minPage = Infinity;
+        let maxPage = 0;
+        for (let idx = sc.startIndex; idx < sc.endIndex; idx++) {
+          const blk = activeDraft.blocks[idx];
+          if (!blk) continue;
+          const pagesForBlk = blockPageMap.get(blk.id);
+          if (pagesForBlk && pagesForBlk.length > 0) {
+            for (const p of pagesForBlk) {
+              if (p < minPage) minPage = p;
+              if (p > maxPage) maxPage = p;
+            }
+          }
+        }
+        if (minPage !== Infinity && maxPage > 0) {
+          return {
+            id: sc.id,
+            number: String(sc.sceneNumber),
+            heading: sc.headingText,
+            fromPage: minPage,
+            toPage: maxPage,
+            length: Math.max(1, maxPage - minPage + 1),
+          };
+        }
+      }
+
       const fromPage = Math.max(
         1,
         Math.min(safeTotalPages, Math.floor((sc.startIndex / totalBlocks) * safeTotalPages) + 1)
@@ -314,7 +468,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         length: Math.max(0.5, toPage - fromPage + 1),
       };
     });
-  }, [scenesProp, activeDraft, safeTotalPages]);
+  }, [scenesProp, activeDraft, safeTotalPages, fullPaginationResult]);
 
   const hasSelectedText = Boolean(
     highlightedBlocks &&
@@ -329,9 +483,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const highlightPageCount = useMemo(() => {
     if (!hasSelectedText || !highlightedBlocks) return 0;
-    const chars = highlightedBlocks.reduce((acc, b) => acc + (b.text?.length || 0), 0);
-    return Math.max(1, Math.ceil(chars / 1800));
-  }, [hasSelectedText, highlightedBlocks]);
+    if (exportArea === 'highlighted_text' && resolvedExport?.paginationResult) {
+      return Math.max(1, resolvedExport.totalPages);
+    }
+    return 1;
+  }, [hasSelectedText, highlightedBlocks, exportArea, resolvedExport]);
 
   const characterStats = useMemo(() => {
     const counts = new Map<string, number>();
@@ -367,9 +523,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const estimatedScenePages = useMemo(() => {
     if (!selectedScenesList.length) return 0;
+    if (exportArea === 'selected_scenes' && resolvedExport?.paginationResult) {
+      return Math.max(1, resolvedExport.totalPages);
+    }
     const sum = selectedScenesList.reduce((acc, s) => acc + (s.length || 1), 0);
     return Math.max(1, Math.ceil(sum));
-  }, [selectedScenesList]);
+  }, [selectedScenesList, exportArea, resolvedExport]);
 
   const areaOptions: { value: ExportArea; label: string; meta: string; badgeMeta: string }[] =
     useMemo(
@@ -436,6 +595,48 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return (activeDraft?.blocks || []).filter((b) => b.text.trim().length > 0).slice(0, 6);
   }, [activeDraft]);
 
+  const previewHighlightedBlockIds = useMemo(() => {
+    const ids = new Set<string>();
+    const hl = resolvedExport?.highlightCharacters;
+    if (
+      !resolvedExport?.preserveCharacterHighlights ||
+      !hl?.enabled ||
+      !hl.selectedCharacters?.length
+    ) {
+      return ids;
+    }
+    const selectedSet = new Set(hl.selectedCharacters.map((c) => c.toUpperCase().trim()));
+    let currentSpeaker: string | null = null;
+    for (const blk of resolvedExport.draft.blocks) {
+      if (blk.type === 'scene_heading') {
+        currentSpeaker = null;
+      } else if (blk.type === 'character') {
+        const charName = normalizeCharacterName(blk.text);
+        if (charName && selectedSet.has(charName)) {
+          currentSpeaker = charName;
+          ids.add(blk.id);
+        } else {
+          currentSpeaker = null;
+        }
+      } else if (currentSpeaker && (blk.type === 'dialogue' || blk.type === 'parenthetical')) {
+        ids.add(blk.id);
+      } else {
+        currentSpeaker = null;
+      }
+    }
+    return ids;
+  }, [resolvedExport]);
+
+  const activePreviewPage: ScreenplayPage | null = useMemo(() => {
+    const pages = resolvedExport?.paginationResult?.pages;
+    if (!pages || pages.length === 0) return null;
+    if (exportArea === 'selected_pages' && rangeCheck.ok) {
+      const idx = Math.min(Math.max(0, Number(startPage) - 1), pages.length - 1);
+      return pages[idx] || pages[0];
+    }
+    return pages[0];
+  }, [resolvedExport, exportArea, rangeCheck.ok, startPage]);
+
   // Scene Picker filtered rows
   const visibleScenes = useMemo(() => {
     const q = sceneQuery.trim().toLowerCase();
@@ -493,9 +694,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       ? 'Highlight text in your script first.'
       : exportArea === 'selected_scenes' && selectedScenesList.length === 0
       ? 'Choose at least one scene.'
+      : exportArea !== 'character_sheet' && paginationError
+      ? paginationError
+      : exportArea === 'entire_script' &&
+        includeTitlePage &&
+        project?.metadata?.titleImageUrl &&
+        titleImageError
+      ? 'Title page artwork failed to load. Replace or remove it before exporting.'
       : '';
 
-  const isExportDisabled = isExporting || Boolean(blockedReason);
+  const isExportDisabled =
+    isExporting ||
+    Boolean(blockedReason);
 
   const previewView =
     exportArea === 'character_sheet'
@@ -682,6 +892,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           exportArea === 'highlighted_text' ? highlightedBlocks || undefined : undefined,
         password: isPasswordProtected ? password : undefined,
         preserveCharacterHighlights,
+        resolvedExport: resolvedExport || undefined,
       });
       setFootStatus({ type: 'ok', text: 'Exported PDF' });
     } catch {
@@ -826,7 +1037,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         >
           {/* Header */}
           <div className="ds-dialog__header">
-            <span id="dlg-title">Export</span>
+            <span id="dlg-title">{t('export.title')}</span>
             <button
               type="button"
               onClick={handleClose}
@@ -855,109 +1066,194 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     Script p. 1
                   </span>
 
-                  {previewView === 'title' && (
-                    <div className="ex-pg ex-pg--title" data-view="title">
-                      <p className="ex-t" lang="pa">
-                        {safeTitle}
-                      </p>
-                      <p className="ex-by">Written by</p>
-                      <p className="ex-au">{project?.metadata?.author || 'Your Name'}</p>
-                      {project?.metadata?.contact && (
-                        <p className="ex-ct">{project.metadata.contact}</p>
-                      )}
-                    </div>
-                  )}
+                  {previewView === 'title' && (() => {
+                    const titleModel = resolveTitlePageModel(project?.metadata, {
+                      fallbackTitle: project?.title,
+                      paperSize,
+                    });
+                    const titleMetrics = getTitlePagePreviewMetrics(
+                      paperSize,
+                      Boolean(titleModel.titleImageUrl && !titleImageError)
+                    );
+                    return (
+                      <div
+                        className="ex-pg ex-pg--title"
+                        data-view="title"
+                        data-testid="export-title-page-preview"
+                        style={{ paddingTop: titleMetrics.topSpacerCqw }}
+                      >
+                        {titleModel.titleImageUrl && !titleImageError && (
+                          <div className="ex-artwork-wrap">
+                            <img
+                              src={titleModel.titleImageUrl}
+                              alt="Script Title Artwork"
+                              className="ex-artwork"
+                              style={{
+                                maxWidth: titleMetrics.imageMaxWidthPct,
+                                maxHeight: titleMetrics.imageMaxHeightCqw,
+                              }}
+                              onError={() => setTitleImageError(true)}
+                            />
+                          </div>
+                        )}
+                        {titleModel.titleImageUrl && titleImageError && (
+                          <div className="ex-artwork-error" role="alert">
+                            Title artwork failed to load
+                          </div>
+                        )}
+                        <p className="ex-t" lang="pa">
+                          {titleModel.title}
+                        </p>
+                        <p className="ex-by">{titleModel.creditLine}</p>
+                        {titleModel.author && <p className="ex-au">{titleModel.author}</p>}
+                        {(titleModel.rights || titleModel.contact) && (
+                          <div className="ex-title-bottom">
+                            {titleModel.rights && <p className="ex-rg">{titleModel.rights}</p>}
+                            {titleModel.contact && <p className="ex-ct">{titleModel.contact}</p>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
-                  {previewView === 'script' && (
-                    <div className="ex-pg" data-view="script">
-                      <span className="ex-pn">1.</span>
-                      {previewBlocks.length > 0 ? (
-                        previewBlocks.map((b) => (
-                          <p
-                            key={b.id}
-                            lang="pa"
-                            className={
-                              b.type === 'scene_heading'
-                                ? 'ex-sh'
-                                : b.type === 'character'
-                                ? 'ex-ch'
-                                : b.type === 'dialogue'
-                                ? 'ex-dl'
-                                : 'ex-ac'
+                  {(previewView === 'script' || previewView === 'scenes' || previewView === 'mark') && (
+                    <div className="ex-pg" data-view={previewView}>
+                      {paginationError ? (
+                        <div className="ex-empty-paper" role="alert">
+                          {paginationError}
+                        </div>
+                      ) : activePreviewPage ? (
+                        <>
+                          {activePreviewPage.hasHeader && (
+                            <span className="ex-pn">
+                              {activePreviewPage.headerText || `${activePreviewPage.pageNumber}.`}
+                            </span>
+                          )}
+                          {activePreviewPage.slots.slice(0, 14).map((slot, idx) => {
+                            if (slot.kind === 'blank_line') {
+                              return <div key={`blank-${idx}`} style={{ height: '1.2em' }} />;
                             }
-                          >
-                            {b.text}
-                          </p>
-                        ))
+                            if (slot.kind === 'more') {
+                              return (
+                                <p key={`more-${idx}`} className="ex-ch">
+                                  {slot.presentationText || '(MORE)'}
+                                </p>
+                              );
+                            }
+                            if (slot.kind === 'contd') {
+                              return (
+                                <p key={`contd-${idx}`} className="ex-ch" lang="pa">
+                                  {slot.presentationText || ''}
+                                </p>
+                              );
+                            }
+                            const lineText = slot.line?.text ?? slot.presentationText ?? '';
+                            const cls =
+                              slot.blockType === 'scene_heading'
+                                ? 'ex-sh'
+                                : slot.blockType === 'character'
+                                ? 'ex-ch'
+                                : slot.blockType === 'dialogue'
+                                ? 'ex-dl'
+                                : 'ex-ac';
+                            const isHl =
+                              previewView === 'mark' ||
+                              previewHighlightedBlockIds.has(slot.blockId);
+                            return (
+                              <p key={`${slot.blockId}-${slot.slotIndex}-${idx}`} lang="pa" className={cls}>
+                                {isHl ? <mark>{lineText}</mark> : lineText}
+                              </p>
+                            );
+                          })}
+                        </>
+                      ) : previewView === 'scenes' ? (
+                        <>
+                          <span className="ex-pn">1.</span>
+                          {selectedScenesList.slice(0, 2).map((sc, idx) => (
+                            <React.Fragment key={sc.id}>
+                              <p
+                                className="ex-sh"
+                                lang="pa"
+                                style={idx > 0 ? { marginTop: '3cqw' } : undefined}
+                              >
+                                <span className="ex-sn">{sc.number}</span> {sc.heading}
+                              </p>
+                              <p className="ex-ac" lang="pa">
+                                {sc.toPage !== sc.fromPage
+                                  ? `Pages ${sc.fromPage}–${sc.toPage}`
+                                  : `Page ${sc.fromPage}`}
+                              </p>
+                            </React.Fragment>
+                          ))}
+                        </>
+                      ) : previewView === 'mark' ? (
+                        <>
+                          <span className="ex-pn">1.</span>
+                          {hasSelectedText &&
+                            highlightedBlocks &&
+                            highlightedBlocks.slice(0, 5).map((b) => (
+                              <p
+                                key={b.id}
+                                lang="pa"
+                                className={
+                                  b.type === 'scene_heading'
+                                    ? 'ex-sh'
+                                    : b.type === 'character'
+                                    ? 'ex-ch'
+                                    : b.type === 'dialogue'
+                                    ? 'ex-dl'
+                                    : 'ex-ac'
+                                }
+                              >
+                                <mark>{b.text}</mark>
+                              </p>
+                            ))}
+                        </>
                       ) : (
                         <>
-                          <p className="ex-sh" lang="pa">
-                            INT. ਸਟੇਸ਼ਨ – ਰਾਤ
-                          </p>
-                          <p className="ex-ac" lang="pa">
-                            ਪਲੇਟਫਾਰਮ ਸੁੰਨਾ ਹੈ। ਇੱਕ ਬੈਂਚ ’ਤੇ ਜੱਸੀ ਬੈਠੀ ਹੈ।
-                          </p>
-                          <p className="ex-ch" lang="pa">
-                            ਜੱਸੀ
-                          </p>
-                          <p className="ex-dl" lang="pa">
-                            ਗੱਡੀ ਅਜੇ ਨਹੀਂ ਆਈ?
-                          </p>
+                          <span className="ex-pn">1.</span>
+                          {previewBlocks.length > 0 ? (
+                            previewBlocks.map((b) => (
+                              <p
+                                key={b.id}
+                                lang="pa"
+                                className={
+                                  b.type === 'scene_heading'
+                                    ? 'ex-sh'
+                                    : b.type === 'character'
+                                    ? 'ex-ch'
+                                    : b.type === 'dialogue'
+                                    ? 'ex-dl'
+                                    : 'ex-ac'
+                                }
+                              >
+                                {b.text}
+                              </p>
+                            ))
+                          ) : (
+                            <>
+                              <p className="ex-sh" lang="pa">
+                                INT. ਸਟੇਸ਼ਨ – ਰਾਤ
+                              </p>
+                              <p className="ex-ac" lang="pa">
+                                ਪਲੇਟਫਾਰਮ ਸੁੰਨਾ ਹੈ। ਇੱਕ ਬੈਂਚ ’ਤੇ ਜੱਸੀ ਬੈਠੀ ਹੈ।
+                              </p>
+                              <p className="ex-ch" lang="pa">
+                                ਜੱਸੀ
+                              </p>
+                              <p className="ex-dl" lang="pa">
+                                ਗੱਡੀ ਅਜੇ ਨਹੀਂ ਆਈ?
+                              </p>
+                            </>
+                          )}
                         </>
                       )}
-                    </div>
-                  )}
-
-                  {previewView === 'scenes' && (
-                    <div className="ex-pg ex-pg--scenes" data-view="scenes">
-                      <span className="ex-pn">1.</span>
-                      {selectedScenesList.slice(0, 2).map((sc, idx) => (
-                        <React.Fragment key={sc.id}>
-                          <p
-                            className="ex-sh"
-                            lang="pa"
-                            style={idx > 0 ? { marginTop: '3cqw' } : undefined}
-                          >
-                            <span className="ex-sn">{sc.number}</span> {sc.heading}
-                          </p>
-                          <p className="ex-ac" lang="pa">
-                            {sc.toPage !== sc.fromPage
-                              ? `Pages ${sc.fromPage}–${sc.toPage}`
-                              : `Page ${sc.fromPage}`}
-                          </p>
-                        </React.Fragment>
-                      ))}
                     </div>
                   )}
 
                   {previewView === 'sceneempty' && (
                     <div data-view="sceneempty">
                       <div className="ex-empty-paper">No scenes chosen</div>
-                    </div>
-                  )}
-
-                  {previewView === 'mark' && (
-                    <div className="ex-pg" data-view="mark">
-                      <span className="ex-pn">1.</span>
-                      {hasSelectedText &&
-                        highlightedBlocks &&
-                        highlightedBlocks.slice(0, 5).map((b) => (
-                          <p
-                            key={b.id}
-                            lang="pa"
-                            className={
-                              b.type === 'scene_heading'
-                                ? 'ex-sh'
-                                : b.type === 'character'
-                                ? 'ex-ch'
-                                : b.type === 'dialogue'
-                                ? 'ex-dl'
-                                : 'ex-ac'
-                            }
-                          >
-                            <mark>{b.text}</mark>
-                          </p>
-                        ))}
                     </div>
                   )}
 
@@ -1370,7 +1666,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
               {/* Other Formats (Compact 2x2 Grid) */}
               <section className="ds-section ex-bottom">
-                <h3 className="ds-section__title">Other formats</h3>
+                <h3 className="ds-section__title">{t('export.otherFormats')}</h3>
                 <div className="ds-list ex-formats">
                   <button
                     type="button"
@@ -1478,7 +1774,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
           {/* Footer */}
           <footer className="ds-dialog__footer">
-            <div className="ex__foot-note" role="status">
+            <div
+              className="ex__foot-note"
+              role={paginationError && exportArea !== 'character_sheet' ? 'alert' : 'status'}
+            >
               {blockedReason ? (
                 <span>{blockedReason}</span>
               ) : footStatus.type === 'ok' ? (
@@ -1503,7 +1802,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             >
               <Loader2 className="ex-spin" size={14} strokeWidth={1.75} />
               <span className="ex-go__label">
-                {isExporting ? 'Exporting…' : 'Export PDF'}
+                {isExporting ? t('export.exporting') : t('export.exportPdf')}
               </span>
             </button>
           </footer>

@@ -3,7 +3,7 @@
  * Baseline: V9.1, DEC-013 (Electron on macOS & Windows, 100% Offline)
  */
 
-import { app, BrowserWindow, ipcMain, dialog, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, Menu, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { FileSystemManager } from '../core/storage/FileSystemManager';
@@ -11,9 +11,10 @@ import { DatabaseManager } from './database/DatabaseManager';
 import { AppwriteCloudManager } from './cloud/AppwriteCloudManager';
 import { AppwriteSyncManager } from './cloud/AppwriteSyncManager';
 import { isTrustedSenderFrame } from './security/ipcSecurity';
-import { ScriptProject, PaperSize, ScriptDraft, SessionRecoveryCheckpoint } from '../types/screenplay';
+import { ScriptProject, PaperSize, ScriptDraft, SessionRecoveryCheckpoint, ProjectLanguage } from '../types/screenplay';
+import { AppSettings } from '../types/settings';
 import { CustomDictionaryEntry } from '../core/transliteration/customDictionary';
-import { getActiveDraft } from '../core/model/ProjectModel';
+import { getActiveDraft, isValidProjectLanguage } from '../core/model/ProjectModel';
 import { generateScreenplayHtml, generateCharacterSheetHtml } from '../core/export/pdfExporter';
 import { validateFontBuffer, EXPECTED_NOTO_SANS_GURMUKHI } from '../core/layout/fontMetrics';
 import { exportProjectBundle } from '../core/storage/projectBundle';
@@ -23,10 +24,35 @@ import { PaginationResult } from '../core/layout/paginationEngine';
 app.name = 'AkharStudio';
 app.setName('AkharStudio');
 
+type CloseOrigin = 'window-close' | 'keyboard-quit';
+
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let closeRequested = false;
 let closeRequestTimer: NodeJS.Timeout | null = null;
+
+function requestCloseFromRenderer(origin: CloseOrigin) {
+  if (isQuitting) return;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isCrashed()) {
+    isQuitting = true;
+    dbManager.setCleanShutdown(true);
+    app.quit();
+    return;
+  }
+  if (closeRequested) {
+    return;
+  }
+  closeRequested = true;
+  mainWindow.webContents.send('app:request-close', { origin });
+
+  if (closeRequestTimer) clearTimeout(closeRequestTimer);
+  // Keep a longer safety reset for keyboard-quit so active save/sync loading isn't interrupted by a 4s timer
+  const resetDelayMs = origin === 'keyboard-quit' ? 30000 : 4000;
+  closeRequestTimer = setTimeout(() => {
+    closeRequested = false;
+    closeRequestTimer = null;
+  }, resetDelayMs);
+}
 let sessionInterruptedOnLaunch = false;
 let startupRecoveryCheckpoint: SessionRecoveryCheckpoint | null = null;
 let fileToOpenOnStartup: string | null = null;
@@ -53,7 +79,7 @@ const syncManager = new AppwriteSyncManager({
 async function openFileAndSendToRenderer(filePath: string) {
   try {
     const actorId = cloudManager.getLocalActorId();
-    const openedProject = await fsManager.openProject(filePath);
+    const openedProject = await fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
     const project = dbManager.importProject(openedProject, actorId);
     dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
     if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
@@ -96,13 +122,61 @@ if (!gotSingleInstanceLock) {
   });
 }
 
+interface WindowState {
+  isMaximized: boolean;
+  bounds?: Electron.Rectangle;
+}
+
+const windowStatePath = path.join(userDataPath, 'window-state.json');
+
+function loadWindowState(): WindowState {
+  try {
+    if (fs.existsSync(windowStatePath)) {
+      const parsed = JSON.parse(fs.readFileSync(windowStatePath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        return {
+          isMaximized: typeof parsed.isMaximized === 'boolean' ? parsed.isMaximized : true,
+          bounds:
+            parsed.bounds &&
+            typeof parsed.bounds.width === 'number' &&
+            typeof parsed.bounds.height === 'number'
+              ? parsed.bounds
+              : undefined,
+        };
+      }
+    }
+  } catch {
+    // Ignore malformed window state
+  }
+  return { isMaximized: true };
+}
+
+function saveWindowState(win: BrowserWindow | null) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const isMaximized = win.isMaximized();
+    const prev = loadWindowState();
+    const state: WindowState = {
+      isMaximized,
+      bounds: isMaximized ? prev.bounds : win.getBounds(),
+    };
+    fs.writeFileSync(windowStatePath, JSON.stringify(state), 'utf-8');
+  } catch {
+    // Ignore write errors
+  }
+}
+
 function createWindow() {
   const iconPath = path.join(__dirname, '../assets/icon.png');
+  const savedWindowState = loadWindowState();
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 900,
+    width: savedWindowState.bounds?.width ?? 1280,
+    height: savedWindowState.bounds?.height ?? 900,
+    x: savedWindowState.bounds?.x,
+    y: savedWindowState.bounds?.y,
     minWidth: 960,
     minHeight: 640,
+    show: false,
     backgroundColor: '#0d0e12',
     title: 'AkharStudio',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
@@ -115,6 +189,19 @@ function createWindow() {
       spellcheck: false, // Spellcheck off by default for Punjabi (DEC-020)
     },
   });
+
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (savedWindowState.isMaximized) {
+      mainWindow.maximize();
+    }
+    mainWindow.show();
+  });
+
+  mainWindow.on('maximize', () => saveWindowState(mainWindow));
+  mainWindow.on('unmaximize', () => saveWindowState(mainWindow));
+  mainWindow.on('resized', () => saveWindowState(mainWindow));
+  mainWindow.on('moved', () => saveWindowState(mainWindow));
 
   // Prevent navigation or popup windows to untrusted external origins
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -168,21 +255,40 @@ function createWindow() {
     }
   });
 
-  mainWindow.on('close', (e) => {
-    if (!isQuitting) {
-      if (closeRequested || !mainWindow?.webContents || mainWindow.webContents.isCrashed()) {
-        isQuitting = true;
-        return;
-      }
-      e.preventDefault();
-      closeRequested = true;
-      mainWindow?.webContents.send('app:request-close');
-
-      if (closeRequestTimer) clearTimeout(closeRequestTimer);
-      closeRequestTimer = setTimeout(() => {
-        closeRequested = false;
-      }, 4000);
+  // Distinguish keyboard quit (Cmd+Q on macOS, Alt+F4 on Windows/Linux) from native window close button
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (
+      process.platform === 'darwin' &&
+      input.meta &&
+      !input.control &&
+      !input.alt &&
+      !input.shift &&
+      input.key.toLowerCase() === 'q'
+    ) {
+      event.preventDefault();
+      requestCloseFromRenderer('keyboard-quit');
+    } else if (
+      process.platform !== 'darwin' &&
+      input.alt &&
+      !input.control &&
+      !input.meta &&
+      input.key === 'F4'
+    ) {
+      event.preventDefault();
+      requestCloseFromRenderer('keyboard-quit');
     }
+  });
+
+  mainWindow.on('close', (e) => {
+    saveWindowState(mainWindow);
+    if (isQuitting) return;
+    if (!mainWindow?.webContents || mainWindow.webContents.isCrashed()) {
+      isQuitting = true;
+      return;
+    }
+    e.preventDefault();
+    requestCloseFromRenderer('window-close');
   });
 
   mainWindow.on('closed', () => {
@@ -192,6 +298,7 @@ function createWindow() {
   // Native Application Menu
   setupApplicationMenu();
 }
+
 
 function setupApplicationMenu() {
   const isMac = process.platform === 'darwin';
@@ -215,13 +322,23 @@ function setupApplicationMenu() {
                 click: () => mainWindow?.webContents.send('menu:about'),
               },
               { type: 'separator' as const },
+              {
+                label: 'Settings...',
+                accelerator: 'Command+,',
+                click: () => mainWindow?.webContents.send('menu:settings'),
+              },
+              { type: 'separator' as const },
               { role: 'services' as const },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
               { role: 'unhide' as const },
               { type: 'separator' as const },
-              { role: 'quit' as const },
+              {
+                label: 'Quit AkharStudio',
+                accelerator: 'Command+Q',
+                click: () => requestCloseFromRenderer('keyboard-quit'),
+              },
             ],
           },
         ]
@@ -265,8 +382,24 @@ function setupApplicationMenu() {
           accelerator: 'CmdOrCtrl+E',
           click: () => mainWindow?.webContents.send('menu:export-pdf'),
         },
+        ...(isMac
+          ? []
+          : [
+              { type: 'separator' as const },
+              {
+                label: 'Settings...',
+                accelerator: 'Ctrl+,',
+                click: () => mainWindow?.webContents.send('menu:settings'),
+              },
+            ]),
         { type: 'separator' },
-        isMac ? { role: 'close' as const } : { role: 'quit' as const },
+        isMac
+          ? { role: 'close' as const }
+          : {
+              label: 'Exit',
+              accelerator: 'Alt+F4',
+              click: () => requestCloseFromRenderer('keyboard-quit'),
+            },
       ],
     },
     {
@@ -375,6 +508,21 @@ ipcMain.handle('app:get-launch-logo-mode', async (event) => {
   return dbManager.getNextLogoScriptMode();
 });
 
+ipcMain.handle('settings:get-default-language', async (event): Promise<ProjectLanguage> => {
+  assertTrustedSender(event);
+  return dbManager.getDefaultProjectLanguage();
+});
+
+ipcMain.handle('settings:set-default-language', async (event, language: unknown): Promise<ProjectLanguage> => {
+  assertTrustedSender(event);
+  if (!isValidProjectLanguage(language)) {
+    throw new Error(
+      `Invalid default project language: "${String(language)}". Expected 'pa-Guru', 'hi-Deva', or 'en'.`
+    );
+  }
+  return dbManager.setDefaultProjectLanguage(language);
+});
+
 ipcMain.handle('storage:open-file-dialog', async (event) => {
   assertTrustedSender(event);
   if (!mainWindow) return null;
@@ -398,7 +546,7 @@ ipcMain.handle('storage:open-file-dialog', async (event) => {
 
   const filePath = result.filePaths[0];
   const actorId = cloudManager.getLocalActorId();
-  const openedProject = await fsManager.openProject(filePath);
+  const openedProject = await fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
   // Database-First: Immediately import into internal SQLite database with collision safety
   const project = dbManager.importProject(openedProject, actorId);
   dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
@@ -421,7 +569,7 @@ ipcMain.handle('storage:get-project-data', async (event, id: string, filePath?: 
     return null;
   }
   if (filePath && fs.existsSync(filePath)) {
-    return fsManager.openProject(filePath);
+    return fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
   }
   return dbManager.getProject(id, actorId);
 });
@@ -443,7 +591,7 @@ ipcMain.handle('storage:delete-project', async (event, id: string, filePath?: st
 ipcMain.handle('storage:open-recent-file', async (event, filePath: string) => {
   assertTrustedSender(event);
   const actorId = cloudManager.getLocalActorId();
-  const openedProject = await fsManager.openProject(filePath);
+  const openedProject = await fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
   // Database-First: Immediately import into internal SQLite database with collision safety
   const project = dbManager.importProject(openedProject, actorId);
   dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
@@ -533,9 +681,36 @@ ipcMain.handle('app:clear-session-checkpoint', async (event) => {
   return true;
 });
 
+ipcMain.handle('app:toggle-maximize', async (event) => {
+  assertTrustedSender(event);
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
+  }
+  saveWindowState(mainWindow);
+  return mainWindow.isMaximized();
+});
+
+ipcMain.handle('app:cancel-close', async (event) => {
+  assertTrustedSender(event);
+  closeRequested = false;
+  if (closeRequestTimer) {
+    clearTimeout(closeRequestTimer);
+    closeRequestTimer = null;
+  }
+  return true;
+});
+
 ipcMain.handle('app:confirm-quit', async (event) => {
   assertTrustedSender(event);
   isQuitting = true;
+  closeRequested = false;
+  if (closeRequestTimer) {
+    clearTimeout(closeRequestTimer);
+    closeRequestTimer = null;
+  }
   dbManager.setCleanShutdown(true);
   dbManager.clearSessionRecovery();
   if (mainWindow) {
@@ -590,6 +765,39 @@ function assertTrustedSender(event: Electron.IpcMainInvokeEvent): void {
     throw new Error(`Unauthorized IPC invocation: ${validation.reason}`);
   }
 }
+
+// Application Settings & Host Context IPC Handlers
+ipcMain.handle('settings:get-all', async (event): Promise<AppSettings> => {
+  assertTrustedSender(event);
+  return dbManager.getAppSettings();
+});
+
+ipcMain.handle('settings:save-all', async (event, nextSettings: unknown): Promise<AppSettings> => {
+  assertTrustedSender(event);
+  return dbManager.setAppSettings(nextSettings);
+});
+
+ipcMain.handle('settings:get-host-context', async (event) => {
+  assertTrustedSender(event);
+  const projects = dbManager.listProjects(cloudManager.getLocalActorId());
+  const lastBackupIso = dbManager.getPreference('last_backup_at', '');
+  const platform: 'mac' | 'win' | 'linux' =
+    process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux';
+  return {
+    projectCount: projects.length,
+    lastBackupDate: lastBackupIso ? new Date(lastBackupIso).toLocaleString() : undefined,
+    appVersion: APP_VERSION,
+    platform,
+    dataPath: userDataPath,
+  };
+});
+
+ipcMain.handle('settings:reveal-data-folder', async (event) => {
+  assertTrustedSender(event);
+  if (!userDataPath) return false;
+  const result = await shell.openPath(userDataPath);
+  return result === '';
+});
 
 // Phase 2 & 2.1: Main-Process Appwrite Cloud & Authentication Handlers (Hardened)
 ipcMain.handle('cloud:ping', async (event) => {
@@ -740,6 +948,7 @@ ipcMain.handle('storage:export-database-backup-dialog', async (event) => {
 
   try {
     const backupRes = await dbManager.exportDatabaseBackup(result.filePath);
+    dbManager.setPreference('last_backup_at', new Date().toISOString());
     return { success: true, filePath: backupRes.filePath };
   } catch (err) {
     console.error('Database backup export failed:', err);
@@ -856,22 +1065,23 @@ ipcMain.handle(
       return { canceled: true };
     }
 
-    // 3. Load embedded fonts
+    // 3. Load and validate embedded fonts (unified PDF pipeline always enforces certified fonts)
     const courierFontBase64 = getEmbeddedFontBase64('CourierPrime.ttf');
     const gurmukhiFontBase64 = getEmbeddedFontBase64('NotoSansGurmukhi.ttf');
+    const devanagariFontBase64 = getEmbeddedFontBase64('NotoSansDevanagari.ttf');
 
-    const useUnified =
-      typeof options.useUnifiedPagination === 'boolean'
-        ? options.useUnifiedPagination
-        : process.env.AKHAR_USE_UNIFIED_PAGINATION === '1';
-
-    // If unified export is requested, validate Gurmukhi font buffer before rendering
-    if (useUnified && gurmukhiFontBase64) {
+    if (gurmukhiFontBase64) {
       const fontBuf = Buffer.from(gurmukhiFontBase64, 'base64');
       const valRes = await validateFontBuffer(fontBuf.buffer, EXPECTED_NOTO_SANS_GURMUKHI);
       if (!valRes.valid) {
         throw new Error(`Gurmukhi font validation failed: ${valRes.error || valRes.mismatches?.join('; ')}`);
       }
+    }
+
+    if (exportArea !== 'character_sheet' && !options.paginationResult) {
+      throw new Error(
+        'Cannot export PDF: renderer-calculated PaginationResult is required for accurate font-metric pagination.'
+      );
     }
 
     // 4. Generate clean self-contained HTML
@@ -882,19 +1092,54 @@ ipcMain.handle(
         includeTitlePage: false,
         courierFontBase64,
         gurmukhiFontBase64,
+        devanagariFontBase64,
+        language: snapshotProject.settings?.language,
       });
     } else {
       const includeTitle = exportArea === 'entire_script' ? options.includeTitlePage : false;
-      html = generateScreenplayHtml(activeDraft, snapshotProject.metadata, {
+      let resolvedMetadata = snapshotProject.metadata;
+      if (includeTitle && resolvedMetadata?.titleImageUrl) {
+        const rawImgUrl = resolvedMetadata.titleImageUrl.trim();
+        if (rawImgUrl.startsWith('file://') || rawImgUrl.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rawImgUrl)) {
+          const localPath = rawImgUrl.startsWith('file://')
+            ? decodeURIComponent(new URL(rawImgUrl).pathname)
+            : rawImgUrl;
+          try {
+            const imgBytes = await fs.promises.readFile(localPath);
+            const ext = path.extname(localPath).toLowerCase();
+            const mime =
+              ext === '.png'
+                ? 'image/png'
+                : ext === '.jpg' || ext === '.jpeg'
+                ? 'image/jpeg'
+                : ext === '.webp'
+                ? 'image/webp'
+                : ext === '.svg'
+                ? 'image/svg+xml'
+                : 'image/png';
+            resolvedMetadata = {
+              ...resolvedMetadata,
+              titleImageUrl: `data:${mime};base64,${imgBytes.toString('base64')}`,
+            };
+          } catch (imgErr) {
+            throw new Error(
+              `Title page image could not be read from "${localPath}": ${imgErr instanceof Error ? imgErr.message : String(imgErr)}`
+            );
+          }
+        }
+      }
+
+      html = generateScreenplayHtml(activeDraft, resolvedMetadata, {
         paperSize: options.paperSize,
         includeTitlePage: includeTitle,
         courierFontBase64,
         gurmukhiFontBase64,
+        devanagariFontBase64,
         highlightCharacters: snapshotProject.settings?.highlightCharacters,
         preserveCharacterHighlights: options.preserveCharacterHighlights,
-        useUnifiedPagination: useUnified,
         paginationResult: options.paginationResult,
         contdSetting: snapshotProject.settings?.contdSetting || 'none',
+        allowHeadlessFallback: false,
       });
     }
 
@@ -912,8 +1157,8 @@ ipcMain.handle(
     try {
       await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 
-      // Verify font readiness in print renderer when unified export is requested
-      if (useUnified && gurmukhiFontBase64) {
+      // Verify font readiness in print renderer
+      if (gurmukhiFontBase64) {
         const fontReady = await printWindow.webContents.executeJavaScript(`
           document.fonts.ready.then(() => {
             return document.fonts.check('12pt "Noto Sans Gurmukhi"');
@@ -922,6 +1167,35 @@ ipcMain.handle(
         if (!fontReady) {
           throw new Error('Gurmukhi font validation failed: "Noto Sans Gurmukhi" did not become available in PDF print renderer');
         }
+      }
+
+      // Ensure all title-page / embedded images are fully loaded and decoded before printToPDF
+      const imageCheck = await printWindow.webContents.executeJavaScript(`
+        (async () => {
+          const imgs = Array.from(document.images || []);
+          for (const img of imgs) {
+            if (!img.complete) {
+              await new Promise((resolve, reject) => {
+                img.addEventListener('load', () => resolve(null), { once: true });
+                img.addEventListener('error', () => reject(new Error('Image failed to load')), { once: true });
+              });
+            }
+            if (img.naturalWidth === 0) {
+              return { ok: false, error: 'Title page image decoded with 0 width' };
+            }
+            if (typeof img.decode === 'function') {
+              try {
+                await img.decode();
+              } catch (decErr) {
+                return { ok: false, error: 'Title page image decode failed: ' + String(decErr) };
+              }
+            }
+          }
+          return { ok: true, count: imgs.length };
+        })()
+      `);
+      if (!imageCheck?.ok) {
+        throw new Error(imageCheck?.error || 'Title page image failed to load before PDF export');
       }
 
       const printOptions: Electron.PrintToPDFOptions = {
@@ -1114,19 +1388,13 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', (e) => {
   if (!isQuitting) {
-    if (closeRequested || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents?.isCrashed()) {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents?.isCrashed()) {
       isQuitting = true;
       dbManager.setCleanShutdown(true);
       return;
     }
     e.preventDefault();
-    closeRequested = true;
-    mainWindow.webContents.send('app:request-close');
-
-    if (closeRequestTimer) clearTimeout(closeRequestTimer);
-    closeRequestTimer = setTimeout(() => {
-      closeRequested = false;
-    }, 4000);
+    requestCloseFromRenderer('keyboard-quit');
   }
 });
 

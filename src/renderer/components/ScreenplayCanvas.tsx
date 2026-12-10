@@ -30,7 +30,7 @@ interface ScreenplayCanvasProps {
   onMetadataChange: (meta: TitleMetadata) => void;
   onDraftChange: (updatedDraft: ScriptDraft, options?: { isLineCompleted?: boolean }) => void;
   contdSetting: ContdSetting;
-  inputMode: 'pa' | 'en';
+  inputMode: 'pa' | 'hi' | 'en';
   isVirtualKeyboardOpen?: boolean;
   keyboardHeight?: number;
   onToggleVirtualKeyboard?: () => void;
@@ -38,6 +38,7 @@ interface ScreenplayCanvasProps {
   onAltOrCtrlChange?: (isAltOrCtrl: boolean) => void;
   onTriggerContdPrompt: (characterName: string) => void;
   paperSize: PaperSize;
+  spellcheck?: boolean;
   zoom: number;
   onFocusTitle: (isFocused: boolean) => void;
   onFocusBlock: (block: ScreenplayBlock | null, isMixed?: boolean) => void;
@@ -68,6 +69,7 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       onAltOrCtrlChange,
       onTriggerContdPrompt,
       paperSize,
+      spellcheck = false,
       zoom,
       onFocusTitle,
       onFocusBlock,
@@ -86,6 +88,7 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
     const containerRef = useRef<HTMLDivElement>(null);
     const editorRef = useRef<ProseMirrorEditorHandle>(null);
     const lastSelectionRef = useRef<{ from: number; to: number } | null>(null);
+    const prevKeyboardOpenRef = useRef<boolean>(Boolean(isVirtualKeyboardOpen));
 
     const lastAutoScrollTimeRef = useRef<number>(0);
     const pendingAutoScrollTimeoutRef = useRef<any>(null);
@@ -131,9 +134,10 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
 
         if (caretBottom === null) return;
 
-        const effectiveKeyboardHeight = isVirtualKeyboardOpen ? (keyboardHeight || 280) + 16 : 0;
-        const visibleBottom = canvasRect.bottom - effectiveKeyboardHeight;
-        const visibleHeight = canvasRect.height - effectiveKeyboardHeight;
+        // Subtract floating virtual keyboard height from visible bottom
+        const effectiveKbHeight = isVirtualKeyboardOpen ? (keyboardHeight || 296) + 12 : 0;
+        const visibleBottom = canvasRect.bottom - effectiveKbHeight;
+        const visibleHeight = canvasRect.height - effectiveKbHeight;
         if (visibleHeight <= 0) return;
 
         // Dynamic lower threshold: adapts to visible viewport height and window bounds
@@ -186,38 +190,54 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       [onDraftChange, checkAndAutoScrollWhileTyping]
     );
 
-    // Smoothly scroll active caret into safe writing viewport when virtual keyboard opens
+    // Keep active caret visible above the virtual keyboard when opening; never auto-scroll when closing
     React.useEffect(() => {
-      if (isVirtualKeyboardOpen && containerRef.current) {
+      const canvas = containerRef.current;
+      const wasOpen = prevKeyboardOpenRef.current;
+      const isNowOpen = Boolean(isVirtualKeyboardOpen);
+      prevKeyboardOpenRef.current = isNowOpen;
+
+      if (!canvas || wasOpen || !isNowOpen) return;
+
+      const getCaretRect = (): { top: number; bottom: number } | null => {
         const coords = editorRef.current?.getCursorCoords?.();
-        let targetBottom: number | null = null;
         if (coords && coords.bottom > 0) {
-          targetBottom = coords.bottom;
-        } else if (typeof window !== 'undefined') {
+          return { top: coords.top, bottom: coords.bottom };
+        }
+        if (typeof window !== 'undefined') {
           const sel = window.getSelection();
           if (sel && sel.rangeCount > 0) {
             const range = sel.getRangeAt(0);
-            const rect = range.getBoundingClientRect();
-            if (rect && rect.bottom > 0) {
-              targetBottom = rect.bottom;
+            if (typeof range.getBoundingClientRect === 'function') {
+              const rect = range.getBoundingClientRect();
+              if (rect && rect.bottom > 0) {
+                return { top: rect.top, bottom: rect.bottom };
+              }
             }
           }
         }
+        return null;
+      };
 
-        if (targetBottom !== null && typeof window !== 'undefined') {
-          const canvas = containerRef.current;
-          const canvasRect = canvas.getBoundingClientRect();
-          const effectiveKeyboardHeight = (keyboardHeight || 280) + 16;
-          const visibleBottom = canvasRect.bottom - effectiveKeyboardHeight;
-          const comfortableThreshold = visibleBottom - 56;
+      const zoomScale = (zoom || 100) / 100;
+      const caret = getCaretRect();
+      if (caret && typeof window !== 'undefined') {
+        const canvasRect = canvas.getBoundingClientRect();
+        const columnBottom = canvas.parentElement?.getBoundingClientRect().bottom || canvasRect.bottom;
+        const dockHeight = keyboardHeight || 296;
+        const postResizeVisibleBottom = Math.min(canvasRect.bottom, columnBottom - dockHeight);
+        const comfortableThreshold = postResizeVisibleBottom - 48;
 
-          if (targetBottom > comfortableThreshold) {
-            const scrollDistance = targetBottom - comfortableThreshold;
-            canvas.scrollBy({ top: scrollDistance, behavior: 'smooth' });
+        if (caret.bottom > comfortableThreshold) {
+          const scrollDelta = (caret.bottom - comfortableThreshold) / zoomScale;
+          if (typeof canvas.scrollBy === 'function') {
+            canvas.scrollBy({ top: scrollDelta, behavior: 'smooth' });
+          } else {
+            canvas.scrollTop += scrollDelta;
           }
         }
       }
-    }, [isVirtualKeyboardOpen, keyboardHeight]);
+    }, [isVirtualKeyboardOpen, keyboardHeight, zoom]);
 
     // Scroll active search match safely into viewport, avoiding top FindBar and bottom status/keyboard
     const scrollMatchIntoView = useCallback(() => {
@@ -229,7 +249,7 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
 
         const canvasRect = canvas.getBoundingClientRect();
         const topSafetyMargin = 72; // Below header / FindBar
-        const bottomSafetyMargin = isVirtualKeyboardOpen ? (keyboardHeight || 280) + 40 : 64; // Above status chip
+        const bottomSafetyMargin = isVirtualKeyboardOpen ? (keyboardHeight || 296) + 32 : 48; // Above floating keyboard / status chip
 
         const visibleTop = canvasRect.top + topSafetyMargin;
         const visibleBottom = canvasRect.bottom - bottomSafetyMargin;
@@ -274,6 +294,18 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       },
       backspace: () => {
         editorRef.current?.backspace();
+      },
+      deleteForward: () => {
+        editorRef.current?.deleteForward?.();
+      },
+      enter: () => {
+        editorRef.current?.enter?.();
+      },
+      tab: () => {
+        editorRef.current?.tab?.();
+      },
+      navigateArrow: (dir: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown') => {
+        editorRef.current?.navigateArrow?.(dir);
       },
       getSelectedBlocks: () => {
         return editorRef.current?.getSelectedBlocks() || null;
@@ -340,6 +372,18 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       redo: () => {
         return editorRef.current?.redo?.() ?? false;
       },
+      selectAll: () => {
+        editorRef.current?.selectAll?.();
+      },
+      copySelection: async () => {
+        await editorRef.current?.copySelection?.();
+      },
+      cutSelection: async () => {
+        await editorRef.current?.cutSelection?.();
+      },
+      pasteFromClipboard: async () => {
+        await editorRef.current?.pasteFromClipboard?.();
+      },
     }));
 
     const [paginationResult, setPaginationResult] = React.useState<PaginationResult | null>(() => {
@@ -363,12 +407,12 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
       <div
         ref={containerRef}
         data-testid="screenplay-canvas-scroller"
-        className="screenplay-canvas-scroller flex-1 overflow-y-auto py-8 px-4 flex flex-col items-center"
+        className="screenplay-canvas-scroller flex-1 min-h-0 overflow-y-auto py-8 px-4 flex flex-col items-center"
         style={{
           background: 'var(--surface-canvas)',
           transform: `scale(${zoom / 100})`,
           transformOrigin: 'top center',
-          paddingBottom: '3rem',
+          paddingBottom: isVirtualKeyboardOpen ? `${(keyboardHeight || 296) + 32}px` : '3rem',
         }}
       >
         {/* Title Card & Expandable Title Page (TITLE-01, TITLE-02) */}
@@ -428,6 +472,7 @@ export const ScreenplayCanvas = React.forwardRef<ProseMirrorEditorHandle, Screen
                 key={draft.id}
                 draft={draft}
                 paperSize={paperSize}
+                spellcheck={spellcheck}
                 onDraftChange={handleDraftChange}
                 contdSetting={contdSetting}
                 inputMode={inputMode}

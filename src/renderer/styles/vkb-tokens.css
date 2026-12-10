@@ -1,0 +1,30 @@
+/* vkb-tokens.css — tokens NEW to the Virtual Keyboard. Additive: nothing existing is redefined.
+   Load after tokens.css + themes.css. Everything else uses the existing design tokens. */
+:root {
+  --vkb-width: 880px;            /* fluid: the panel is min(this, 100%) */
+  --vkb-header-h: 32px;
+  --vkb-pad: 8px;                /* panel padding: the ONLY space around the keys */
+  --vkb-gap: 4px;                /* gap between keys (4px grid) */
+  --vkb-key-h: 48px;             /* every key is this tall */
+  --vkb-cols: 58;                /* the key grid; a letter key spans 4 columns (see README §3) */
+  --vkb-glyph: 22px;             /* main glyph (Gurmukhi/Devanagari get the usual 1.08 scale) */
+  --vkb-hint: 10px;              /* QWERTY legend, top-left */
+  --vkb-sub: 11px;               /* secondary glyph, bottom-right */
+  --vkb-fn: 11px;                /* function-key labels */
+
+  /* Keys. Letter keys are a step brighter than function keys so the eye lands on characters first. */
+  --vkb-tray:     var(--surface-sunken);
+  --vkb-key:      var(--surface-control);
+  --vkb-key-fn:   var(--surface-panel);
+  --vkb-key-hover:var(--surface-hover);
+  --vkb-key-down: var(--surface-pressed);
+  --vkb-key-edge: rgba(0, 0, 0, .45);          /* 1px under-edge: the only "depth" a key has */
+  --vkb-key-lit:  var(--surface-selected);     /* tint laid over the key when it is highlighted */
+}
+:root[data-theme="light"] {
+  --vkb-key:      #ffffff;
+  --vkb-key-fn:   var(--surface-chrome);
+  --vkb-key-hover:#f0f0f0;
+  --vkb-key-down: var(--surface-pressed);
+  --vkb-key-edge: rgba(0, 0, 0, .16);
+}
