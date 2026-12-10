@@ -18,13 +18,22 @@ const GUIDE_TABS: { id: AboutGuideTab; label: string }[] = [
   { id: 'marks', label: 'Mark tokens' },
 ];
 
-const TYPING_EXAMPLES: [string, string][] = [
+const TYPING_EXAMPLES_PA: [string, string][] = [
   ['kitthe', 'ਕਿੱਥੇ'],
   ['putt', 'ਪੁੱਤ'],
   ['punjab', 'ਪੰਜਾਬ'],
   ['munda', 'ਮੁੰਡਾ'],
   ['kudi', 'ਕੁੜੀ'],
   ['zindagi', 'ਜ਼ਿੰਦਗੀ'],
+];
+
+const TYPING_EXAMPLES_HI: [string, string][] = [
+  ['namaste', 'नमस्ते'],
+  ['kahani', 'कहानी'],
+  ['patkatha', 'पटकथा'],
+  ['duniya', 'दुनिया'],
+  ['pyaar', 'प्यार'],
+  ['zindagi', 'ज़िंदगी'],
 ];
 
 const FLOW_RULES: { when: string; key: string; then: string }[] = [
@@ -104,7 +113,11 @@ export const AboutSection: React.FC<AboutSectionProps> = ({
         />
         <div className="st-hero__txt">
           <div className="st-wm" aria-label={APP_FULL_NAME}>
-            <span className="st-wm__pa gurmukhi" lang="pa">ਅੱਖਰ</span>
+            {brandingLanguage === 'hi-Deva' ? (
+              <span className="st-wm__pa" lang="hi">अक्षर</span>
+            ) : (
+              <span className="st-wm__pa gurmukhi" lang="pa">ਅੱਖਰ</span>
+            )}
             <span className="st-wm__en">Studio</span>
             <span className="st-ver">v{APP_VERSION}</span>
           </div>
@@ -196,12 +209,19 @@ export const AboutSection: React.FC<AboutSectionProps> = ({
           {activeTab === 'typing' && (
             <>
               <p className="st-panel__lead">
-                Phonetic Roman-to-Gurmukhi examples. Type the Roman letters; the Gurmukhi word appears as you type.
+                {brandingLanguage === 'hi-Deva'
+                  ? 'Phonetic Roman-to-Devanagari examples. Type the Roman letters; the Hindi word appears as you type.'
+                  : 'Phonetic Roman-to-Gurmukhi examples. Type the Roman letters; the Gurmukhi word appears as you type.'}
               </p>
               <div className="st-ex">
-                {TYPING_EXAMPLES.map(([roman, pa]) => (
+                {(brandingLanguage === 'hi-Deva' ? TYPING_EXAMPLES_HI : TYPING_EXAMPLES_PA).map(([roman, word]) => (
                   <div key={roman} className="st-ex__item">
-                    <span className="st-ex__pa gurmukhi" lang="pa">{pa}</span>
+                    <span
+                      className={brandingLanguage === 'hi-Deva' ? 'st-ex__pa' : 'st-ex__pa gurmukhi'}
+                      lang={brandingLanguage === 'hi-Deva' ? 'hi' : 'pa'}
+                    >
+                      {word}
+                    </span>
                     <span className="st-ex__ro">{roman}</span>
                   </div>
                 ))}

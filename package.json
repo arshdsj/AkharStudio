@@ -3,7 +3,7 @@
   "version": "1.9.2",
   "type": "module",
   "private": true,
-  "description": "Desktop-first, local-first Punjabi screenplay editor",
+  "description": "Desktop-first, local-first Punjabi & Hindi screenplay editor",
   "author": "Arsh DSJ",
   "main": "dist-electron/main.cjs",
   "engines": {

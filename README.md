@@ -1,17 +1,16 @@
-# AkharStudio (ਅੱਖਰStudio)
+# AkharStudio (ਅੱਖਰStudio / अक्षरStudio)
 
 <div align="center">
 
-**A Desktop-First, Local-First Screenplay Editor for Writing Punjabi in Gurmukhi Unicode.**
+**A Desktop-First, Local-First Screenplay Editor for Writing Punjabi (Gurmukhi), Hindi (Devanagari), and English.**
 
-[![Tests](https://img.shields.io/badge/tests-254%20passed-brightgreen.svg?style=flat-square)](./test)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-blue.svg?style=flat-square)](https://www.typescriptlang.org/)
 [![Electron](https://img.shields.io/badge/Electron-33.2-47848F.svg?style=flat-square)](https://www.electronjs.org/)
 [![ProseMirror](https://img.shields.io/badge/Editor-ProseMirror-orange.svg?style=flat-square)](https://prosemirror.net/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite%20(Offline)-003B57.svg?style=flat-square)](https://github.com/WiseLibs/better-sqlite3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](./LICENSE)
 
-[Features](#features) • [Quickstart](#quickstart) • [Architecture](#architecture) • [Keyboard Shortcuts](#keyboard-shortcuts) • [Windows Beta](#packaging--windows-beta) • [Documentation](#governing-documents)
+[Features](#features) • [Quickstart](#quickstart) • [Architecture](#project-structure) • [Keyboard Shortcuts](#keyboard-shortcuts) • [Windows Beta](#packaging--windows-beta) • [Documentation](#governing-documents)
 
 </div>
 
@@ -19,19 +18,22 @@
 
 ## Overview
 
-Writing Punjabi screenplays has historically required awkward workarounds: clumsy ASCII-encoded fonts (AnmolLipi), external web transliterators, or generic word processors lacking cinematic formatting conventions.
+Writing Punjabi and Hindi screenplays has historically required awkward workarounds: clumsy ASCII-encoded fonts (AnmolLipi, Kruti Dev), external web transliterators, or generic word processors lacking cinematic formatting conventions.
 
-**AkharStudio** is an offline-first desktop application engineered specifically for Punjabi screenwriters. It pairs natural, forgiving Roman-to-Gurmukhi transliteration with strict screenplay formatting rules, ensuring that your scripts conform to international production standards while respecting the linguistic nuances of Gurmukhi typography.
+**AkharStudio** is a local-first desktop application engineered specifically for Punjabi and Hindi screenwriters. It pairs natural, forgiving Roman-to-Gurmukhi and Roman-to-Devanagari transliteration with strict screenplay formatting rules, ensuring that your scripts conform to international production standards while respecting the linguistic nuances of Gurmukhi and Devanagari typography.
 
-Everything runs **100% locally** on your computer. No accounts, no subscriptions, no telemetry, and no network connections required.
+Everything runs **100% locally** on your computer by default—no subscriptions, no telemetry, and no network connection required—with optional Appwrite cloud sync if you choose to sign in.
 
 ---
 
 ## Features
 
-### 1. Natural Roman-to-Gurmukhi Transliteration
-- **Forgiving Phonetic Input**: Type Punjabi naturally using standard Latin keys (e.g., `punjab` → **ਪੰਜਾਬ**, `kitthe` → **ਕਿੱਥੇ**, `zindagi` → **ਜ਼ਿੰਦਗੀ**, `munda` → **ਮੁੰਡਾ**).
+### 1. Natural Roman-to-Gurmukhi & Roman-to-Devanagari Transliteration
+- **Forgiving Phonetic Input (Punjabi & Hindi)**:
+  - **Punjabi (Gurmukhi)**: Type naturally using standard Latin keys (e.g., `punjab` → **ਪੰਜਾਬ**, `kitthe` → **ਕਿੱਥੇ**, `zindagi` → **ਜ਼ਿੰਦਗੀ**, `munda` → **ਮੁੰਡਾ**).
+  - **Hindi (Devanagari)**: Type Hindi naturally with lexicon- and phrase-aware ranking (e.g., `namaste` → **नमस्ते**, `kahani` → **कहानी**, `patkatha` → **पटकथा**, `zindagi` → **ज़िंदगी**).
 - **Sub-Millisecond Candidate Ranking**: Instant suggestion popover ranked by lexical frequency (< 0.2ms latency). Select candidates using digits `1`–`6`, `Enter`, or `Space`.
+- **Multilingual Spellcheck**: Integrated Hunspell (`nspell`) Hindi dictionary (`hi_IN`) and Punjabi spelling corrections with per-language custom dictionary isolation.
 - **Explicit Control Tokens**: Type precise diacritics directly without switching layouts:
   - `{ADDAK}` or `{A}` → ੱ
   - `{TIPPI}` or `{TP}` → ੰ
@@ -40,13 +42,13 @@ Everything runs **100% locally** on your computer. No accounts, no subscriptions
   - `{PAIRIN-H}` or `{PRH}` → ੍ਹ
   - `{DANDA}` or `{DA}` → ।
   - `{DOUBLE-DANDA}` or `{DDA}` → ॥
-- **Custom Vocabulary**: Learn new slang, names, and regional idioms on the fly with the built-in Custom Dictionary manager.
+- **Custom Vocabulary**: Learn new slang, character names, and regional idioms on the fly with language-isolated Custom Dictionary management.
 
 ### 2. Multi-Mode Keyboard Architecture
-- **Phonetic Transliteration Mode**: Natural English typing converted on the fly to Gurmukhi.
+- **Phonetic Transliteration Mode**: Natural English typing converted on the fly to Gurmukhi or Devanagari based on project language (`pa-Guru` / `hi-Deva`).
 - **Direct English Mode**: Toggle with `F12` or the header switch to write English action lines, character names, or scene headings without transliteration.
-- **Hardware Layout Support**: Seamless coexistence with native OS Punjabi keyboard layouts (Inscript, Phonetic, and Anvaad).
-- **On-Screen Visual Keyboard**: Interactive visual Gurmukhi keyboard with real-time `Shift` and `Alt` modifier visualization.
+- **Hardware Layout Support**: Seamless coexistence with native OS Punjabi and Hindi keyboard layouts (Inscript, Phonetic, and Anvaad).
+- **Dual-Script On-Screen Visual Keyboard**: Interactive visual Gurmukhi and Devanagari keyboards with real-time `Shift` and `Alt` modifier visualization.
 
 ### 3. Professional Screenplay Formatting
 - **Standard Screenplay Elements**: Scene Heading, Action, Character, Dialogue, Parenthetical, Transition, and Shot.
@@ -63,9 +65,9 @@ Everything runs **100% locally** on your computer. No accounts, no subscriptions
 - **Zero Cloud Leaks**: Your intellectual property never leaves your machine.
 
 ### 5. Certified Screenplay Export
-- **PDF Export with Embedded Fonts**: Offline generation bundling full TrueType typography (`Noto Sans Gurmukhi` and `Courier Prime`) with precise HarfBuzz complex-text shaping.
+- **PDF Export with Embedded Fonts**: Offline generation bundling full TrueType typography (`Noto Sans Gurmukhi`, `Noto Sans Devanagari`, `Noto Serif Devanagari`, and `Courier Prime`) with precise HarfBuzz complex-text shaping and custom title pages.
 - **Fountain Format Support**: Full two-way compatibility with industry-standard [Fountain](https://fountain.io/) plain text syntax.
-- **Plain Text & Dialogue Extracts**: Generate actor-specific dialogue cue sheets and scene outlines.
+- **Plain Text & Dialogue Extracts**: Generate actor-specific dialogue cue sheets, character-highlighted scripts, and scene outlines.
 
 ---
 
@@ -79,7 +81,7 @@ Everything runs **100% locally** on your computer. No accounts, no subscriptions
 | **Icons** | [Lucide React](https://lucide.dev/) |
 | **Database** | [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) (embedded local database) |
 | **Bundling & Build** | [Vite 5](https://vitejs.dev/), [esbuild](https://esbuild.github.io/), [electron-builder](https://www.electron.build/) |
-| **Testing** | [Vitest 2.1](https://vitest.dev/), [Testing Library](https://testing-library.com/) (254 unit and integration tests) |
+| **Testing** | [Vitest 2.1](https://vitest.dev/), [Testing Library](https://testing-library.com/) |
 
 ---
 
@@ -106,7 +108,7 @@ npm run dev:electron
 
 ### Running Tests
 
-AkharStudio includes an extensive suite of 254 automated unit, integration, and performance benchmarks:
+AkharStudio includes a comprehensive suite of automated unit, integration, and performance benchmarks:
 
 ```bash
 # Run all tests once
@@ -134,8 +136,8 @@ npm run test:watch
 ### Transliteration & Navigation
 | Key | Action |
 |---|---|
-| <kbd>F12</kbd> | Toggle between Punjabi transliteration and English direct mode |
-| <kbd>Space</kbd> | Accept top ranked Gurmukhi candidate and insert space |
+| <kbd>F12</kbd> | Toggle between Punjabi/Hindi transliteration and English direct mode |
+| <kbd>Space</kbd> | Accept top ranked Gurmukhi/Devanagari candidate and insert space |
 | <kbd>1</kbd> – <kbd>6</kbd> | Select candidate by index from the transliteration popover |
 | <kbd>Enter</kbd> | Accept candidate (first press); insert screenplay newline (second press) |
 | <kbd>Tab</kbd> | Advance to next screenplay element (e.g., Character → Dialogue) |
@@ -175,18 +177,22 @@ The compiled executables will be output to the `release/` directory.
 AkharStudio/
 ├── src/
 │   ├── core/                  # Pure TypeScript business logic & engine
-│   │   ├── editor/            # ProseMirror schema, keymaps, commands, autocomplete
-│   │   ├── export/            # Certified PDF, Fountain, and text exporters
-│   │   ├── model/             # Screenplay project models & draft schemas
+│   │   ├── editor/            # ProseMirror schema, keymaps, commands, spellcheck, VKB mappings
+│   │   ├── export/            # Certified PDF, title page, Fountain, and text exporters
+│   │   ├── hindi/             # Hindi transliteration, lexicon, and Hunspell spellchecker
+│   │   ├── i18n/              # English & Hindi UI localization strings
+│   │   ├── model/             # Screenplay project models, scenes & draft schemas
+│   │   ├── settings/          # Settings schema & defaults
+│   │   ├── spellcheck/        # Multilingual spellcheck orchestration
 │   │   ├── storage/           # Local filesystem manager & .akharbackup bundles
-│   │   └── transliteration/   # Phonetic engine, lexicon ranking, custom dictionary
+│   │   └── transliteration/   # Punjabi phonetic engine, lexicon ranking, custom dictionary
 │   ├── main/                  # Electron main process & IPC handlers
 │   │   └── database/          # SQLite schema & DatabaseManager (better-sqlite3)
 │   ├── preload/               # Electron contextBridge preload scripts
-│   └── renderer/              # React UI, components, modals, and design tokens
-├── assets/                    # Bundled offline fonts (Noto Sans Gurmukhi, Courier Prime)
+│   └── renderer/              # React UI, components, settings window, modals, and design tokens
+├── assets/                    # Bundled fonts (Gurmukhi, Devanagari, Courier Prime), lexicons & dictionaries
 ├── scripts/                   # Build helpers & SQLite binding automations
-├── test/                      # Comprehensive Vitest test suites (254 tests)
+├── test/                      # Comprehensive Vitest test suites
 ├── .github/workflows/         # CI/CD and Windows packaging automation
 ├── plan.md                    # Release plan & engineering specifications
 ├── decisions.md               # Authoritative architectural decision record (DEC-001 - DEC-020)
