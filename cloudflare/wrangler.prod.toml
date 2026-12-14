@@ -1,0 +1,26 @@
+# Akhar Studio — Cloudflare Production Worker & D1 Configuration
+# Phase 4A: Isolated Production Infrastructure (D1-Only, R2 Excluded)
+#
+# Strictly separated from `akhar-api-test`, `akhar-test-db`, and `akharstudio`.
+
+name = "akhar-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-10"
+workers_dev = false
+
+[vars]
+ENVIRONMENT = "production"
+SYNC_PROTOCOL_VERSION = "1"
+CHUNK_STORAGE_BACKEND = "d1"
+EMAIL_PROVIDER = "resend"
+EMAIL_FROM = "Akhar Studio <no-reply@send.arshdsj.in>"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "akhar-prod-db"
+database_id = "d5ea4c08-85b8-42a9-b37a-0b76beef9e07"
+migrations_dir = "migrations-prod"
+
+[observability]
+enabled = true
+head_sampling_rate = 1

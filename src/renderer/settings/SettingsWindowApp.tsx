@@ -7,13 +7,16 @@ import {
   ShortcutOverrides,
   WriterDetails,
 } from '../../types/settings';
+import { BackupFrequency } from '../../types/backup';
 import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '../../core/settings/settingsDefaults';
 import { useModalTransition } from '../hooks/useModalTransition';
 import { useCloudAuth } from '../context/CloudAuthContext';
+import { AccountAvatar } from '../components/AccountAvatar';
 import { AccountSection } from './AccountSection';
 import { GeneralSection } from './GeneralSection';
 import { WriterDetailsSection } from './WriterDetailsSection';
 import { LibraryBackupsSection } from './LibraryBackupsSection';
+import { BackupSection } from './BackupSection';
 import { ShortcutsSection } from './ShortcutsSection';
 import { DiagnosticsSection } from './DiagnosticsSection';
 import { AboutSection } from './AboutSection';
@@ -32,12 +35,14 @@ const CATEGORY_TITLES: Record<SettingsCategory, string> = {
   general: 'General',
   writer: 'Writer Details',
   library: 'Library & Backups',
+  backup: 'Backup',
   shortcuts: 'Keyboard Shortcuts',
   diagnostics: 'Diagnostics',
   about: 'About',
 };
 
 const SEARCH_INDEX: SearchIndexItem[] = [
+  { id: 'setting-account-avatar', label: 'Account avatar & style', category: 'account', categoryTitle: 'Account', keywords: 'avatar profile picture dicebear style randomise' },
   { id: 'setting-general-theme', label: 'Appearance & Theme (Dark, Darker, Light)', category: 'general', categoryTitle: 'General', keywords: 'theme dark darker light appearance' },
   { id: 'setting-general-match-system', label: 'Match system appearance', category: 'general', categoryTitle: 'General', keywords: 'system os light dark automatic' },
   { id: 'setting-general-paper', label: 'Paper format (A4, US Letter)', category: 'general', categoryTitle: 'General', keywords: 'paper format a4 letter page size' },
@@ -51,6 +56,10 @@ const SEARCH_INDEX: SearchIndexItem[] = [
   { id: 'setting-library-backup', label: 'Back up now', category: 'library', categoryTitle: 'Library & Backups', keywords: 'backup akharbackup database sqlite' },
   { id: 'setting-library-export', label: 'Export…', category: 'library', categoryTitle: 'Library & Backups', keywords: 'export pdf fountain text bundle' },
   { id: 'setting-library-restore', label: 'Restore from backup…', category: 'library', categoryTitle: 'Library & Backups', keywords: 'restore backup import' },
+  { id: 'setting-backup-frequency', label: 'Automatic backup frequency', category: 'backup', categoryTitle: 'Backup', keywords: 'automatic backup schedule daily weekly hours disabled' },
+  { id: 'setting-backup-status', label: 'Automatic backup status', category: 'backup', categoryTitle: 'Backup', keywords: 'backup status retained history last next' },
+  { id: 'setting-backup-location', label: 'Backup destination & folder', category: 'backup', categoryTitle: 'Backup', keywords: 'backup folder location destination migrate' },
+  { id: 'setting-backup-actions', label: 'Create backup now & restore', category: 'backup', categoryTitle: 'Backup', keywords: 'create backup now restore recovery passphrase encryption' },
   { id: 'setting-diagnostics', label: 'Diagnostic Console', category: 'diagnostics', categoryTitle: 'Diagnostics', keywords: 'diagnostics console telemetry transliteration record' },
   { id: 'setting-about', label: 'About Akhar Studio & Typing Guide', category: 'about', categoryTitle: 'About', keywords: 'about version credits help typing guide' },
   ...AKHAR_SHORTCUT_REGISTRY.flatMap((g) =>
@@ -96,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [hostContext, setHostContext] = useState<SettingsHostContext | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedRowId, setHighlightedRowId] = useState<string | null>(null);
-  const { authState, user } = useCloudAuth();
+  const { authState, user, avatar } = useCloudAuth();
 
   const isMac = hostContext?.platform === 'mac' || (typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.userAgent));
 
@@ -207,6 +216,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     [settings, persistSettings]
   );
 
+  const handleUpdateBackupFrequency = useCallback(
+    (frequency: BackupFrequency) => {
+      const next: AppSettings = {
+        ...settings,
+        backup: { frequency },
+      };
+      void persistSettings(next);
+    },
+    [settings, persistSettings]
+  );
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -232,12 +252,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'general', label: 'General' },
     { id: 'writer', label: 'Writer Details' },
     { id: 'library', label: 'Library & Backups' },
+    { id: 'backup', label: 'Backup' },
     { id: 'shortcuts', label: 'Keyboard Shortcuts' },
     { id: 'diagnostics', label: 'Diagnostics' },
   ];
 
   const isSignedIn = authState === 'authenticated' && Boolean(user);
-  const avatarInitial = (user?.name || user?.email || 'A').charAt(0).toUpperCase();
 
   return (
     <div
@@ -289,9 +309,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="st-account-tile"
               onClick={() => handleSelectCategory('account')}
             >
-              <div className="st-avatar" aria-hidden="true">
-                {avatarInitial}
-              </div>
+              <AccountAvatar
+                descriptor={avatar}
+                accountId={user?.id ?? null}
+                size={32}
+                shape="circle"
+                decorative
+              />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
                   {isSignedIn ? user?.name || user?.email : 'Account'}
@@ -402,6 +426,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClose();
                     onOpenExport?.();
                   }}
+                  onRefreshLibrary={onRefreshLibrary}
+                />
+              ) : activeCategory === 'backup' ? (
+                <BackupSection
+                  settings={settings}
+                  highlightedRowId={highlightedRowId}
+                  onUpdateBackupFrequency={handleUpdateBackupFrequency}
+                  onRefreshContext={refreshContext}
                   onRefreshLibrary={onRefreshLibrary}
                 />
               ) : activeCategory === 'shortcuts' ? (

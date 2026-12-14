@@ -8,6 +8,7 @@
 import React from 'react';
 import { User, Loader2, AlertTriangle, CloudOff, AlertCircle } from 'lucide-react';
 import { useCloudAuth } from '../context/CloudAuthContext';
+import { AccountAvatar } from './AccountAvatar';
 
 export interface AccountEntryButtonProps {
   className?: string;
@@ -15,7 +16,7 @@ export interface AccountEntryButtonProps {
 }
 
 export const AccountEntryButton: React.FC<AccountEntryButtonProps> = ({ className = '', onOpen }) => {
-  const { authState, user, openAccountModal } = useCloudAuth();
+  const { authState, user, avatar, openAccountModal } = useCloudAuth();
 
   const handleClick = () => {
     if (onOpen) {
@@ -37,7 +38,7 @@ export const AccountEntryButton: React.FC<AccountEntryButtonProps> = ({ classNam
           fontSize: 'var(--text-xs)',
           color: 'var(--text-secondary)',
         }}
-        title="Restoring Appwrite Cloud session..."
+        title="Restoring Cloud session..."
         aria-label="Cloud account: Restoring session"
       >
         <Loader2 size={13} className="animate-spin" style={{ color: 'var(--text-accent)' }} />
@@ -63,7 +64,13 @@ export const AccountEntryButton: React.FC<AccountEntryButtonProps> = ({ classNam
         aria-label={`Signed in as ${displayName}`}
       >
         <div className="relative flex items-center">
-          <User size={14} style={{ color: 'var(--text-accent)' }} />
+          <AccountAvatar
+            descriptor={avatar}
+            accountId={user?.id ?? null}
+            size={20}
+            shape="circle"
+            decorative
+          />
           <span
             className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
             style={{
@@ -109,7 +116,7 @@ export const AccountEntryButton: React.FC<AccountEntryButtonProps> = ({ classNam
           fontSize: 'var(--text-xs)',
           color: 'var(--text-secondary)',
         }}
-        title="Appwrite Cloud is offline. Local writing workspace is fully operational. Saved credentials preserved."
+        title="Cloud is offline. Local writing workspace is fully operational. Saved credentials preserved."
         aria-label="Cloud account: Offline"
       >
         <CloudOff size={13} style={{ color: 'var(--text-disabled)' }} />

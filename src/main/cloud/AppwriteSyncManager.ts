@@ -13,8 +13,19 @@
  */
 
 import crypto from 'crypto';
-import { Query, Functions } from 'node-appwrite';
+import os from 'os';
+import { Functions } from 'node-appwrite';
 import type { LocalSyncState } from '../../types/sync';
+import { validateScriptProject } from '../../core/model/ProjectModel';
+import type { ICloudAuthProvider } from './ICloudAuthProvider';
+import {
+  ICloudSyncProvider,
+  ListRemoteProjectsResult,
+  RemoteProjectMetadata,
+  SYNC_PROTOCOL_VERSION,
+} from './ICloudSyncProvider';
+export { SYNC_PROTOCOL_VERSION };
+import { AppwriteSyncProvider } from './AppwriteSyncProvider';
 
 export const MAX_UPLOAD_CHUNKS_PER_BATCH = 25;
 
@@ -160,6 +171,8 @@ export interface ICommitGatekeeper {
 export interface AppwriteSyncManagerOptions {
   dbManager: DatabaseManager;
   cloudManager: AppwriteCloudManager;
+  authProvider?: ICloudAuthProvider;
+  syncProvider?: ICloudSyncProvider;
   customTablesDB?: IAppwriteTablesDB;
   customDatabases?: IAppwriteDatabases;
   customGatekeeper?: ICommitGatekeeper;
@@ -176,11 +189,11 @@ export interface AppwriteSyncManagerOptions {
   onConflict?: (conflict: SyncConflict) => void;
 }
 
-export const SYNC_PROTOCOL_VERSION = 1;
-
 export class AppwriteSyncManager {
   private dbManager: DatabaseManager;
-  private cloudManager: AppwriteCloudManager;
+  private cloudManager: any;
+  private customSyncProvider?: ICloudSyncProvider;
+  private registeredDeviceKey: string | null = null;
   private tables: IAppwriteTablesDB;
   private gatekeeper: ICommitGatekeeper;
   private hasCustomTables: boolean;
@@ -225,15 +238,18 @@ export class AppwriteSyncManager {
 
   constructor(options: AppwriteSyncManagerOptions) {
     this.dbManager = options.dbManager;
-    this.cloudManager = options.cloudManager;
+    this.cloudManager = options.authProvider || options.cloudManager;
+    this.customSyncProvider = options.syncProvider;
     this.hasCustomTables = Boolean(options.customTablesDB || options.customDatabases);
     this.hasCustomGatekeeper = Boolean(options.customGatekeeper);
     if (options.customTablesDB) {
       this.tables = options.customTablesDB;
     } else if (options.customDatabases) {
       this.tables = adaptToTablesDB(options.customDatabases);
-    } else {
+    } else if (typeof this.cloudManager.getTablesDB === 'function') {
       this.tables = adaptToTablesDB(this.cloudManager.getTablesDB());
+    } else {
+      this.tables = undefined as any;
     }
     this.gatekeeperFunctionId =
       options.gatekeeperFunctionId || process.env.AKHAR_GATEKEEPER_FUNCTION_ID || 'commit-gatekeeper';
@@ -267,6 +283,7 @@ export class AppwriteSyncManager {
         this.resyncRequestedEpoch = null;
         this.resyncRequestedUserId = null;
         this.protocolIncompatibleError = null;
+        this.registeredDeviceKey = null;
       });
     }
   }
@@ -443,6 +460,92 @@ export class AppwriteSyncManager {
     return this.createGatekeeperForClient(ctx.client);
   }
 
+  private getSyncProviderForContext(ctx: SyncAuthContext): ICloudSyncProvider {
+    if (this.customSyncProvider) {
+      return this.customSyncProvider;
+    }
+    return new AppwriteSyncProvider({
+      tables: this.getTablesForContext(ctx),
+      gatekeeper: this.getGatekeeperForContext(ctx),
+      databaseId: this.databaseId,
+    });
+  }
+
+  private mapRemoteProjectToLegacyDoc(p: RemoteProjectMetadata): any {
+    return {
+      $id: p.id,
+      projectId: p.id,
+      ownerId: p.ownerId,
+      title: p.title,
+      description: p.description,
+      contentUpdatedAt: p.contentUpdatedAt,
+      isArchived: p.isArchived,
+      cloudRevision: p.cloudRevision,
+      headChecksum: p.headChecksum,
+      totalChunks: p.totalChunks,
+      fenceEpoch: p.fenceEpoch,
+      updatedAt: p.updatedAt,
+      $updatedAt: p.updatedAt,
+    };
+  }
+
+  private isRemoteTombstoneDoc(doc: any): boolean {
+    if (!doc) return false;
+    if (doc.__isTombstone === true) return true;
+    return Boolean(doc.isArchived) && String(doc.description || '').includes('[DELETED]');
+  }
+
+  private async fetchRemoteProjectDoc(
+    provider: ICloudSyncProvider,
+    ownerId: string,
+    projectId: string
+  ): Promise<any> {
+    const res = await provider.getProject({ ownerId, projectId });
+    if (!res.found) {
+      const notFound: any = new Error(`Project ${projectId} not found.`);
+      notFound.code = 404;
+      notFound.status = 404;
+      throw notFound;
+    }
+    if (res.kind === 'tombstone') {
+      return {
+        $id: res.tombstone.projectId,
+        projectId: res.tombstone.projectId,
+        ownerId,
+        title: 'Deleted Project',
+        description: '[DELETED]',
+        isArchived: true,
+        __isTombstone: true,
+        cloudRevision: res.tombstone.baseRevision ?? 1,
+        headChecksum: null,
+        totalChunks: null,
+        fenceEpoch: null,
+        updatedAt: res.tombstone.deletedAt || new Date().toISOString(),
+        $updatedAt: res.tombstone.deletedAt || new Date().toISOString(),
+      };
+    }
+    return this.mapRemoteProjectToLegacyDoc(res.project);
+  }
+
+  private async ensureDeviceRegistered(ctx: SyncAuthContext, provider: ICloudSyncProvider): Promise<void> {
+    const key = `${ctx.userId}:e${ctx.authEpoch}:${this.deviceId}`;
+    if (this.registeredDeviceKey === key) {
+      return;
+    }
+    let hostname = 'Desktop';
+    try {
+      hostname = os.hostname() || 'Desktop';
+    } catch {
+      // ignore
+    }
+    await this.executeRemoteWithTimeout(
+      this.contextOpKey(ctx, `register_device:${this.deviceId}`),
+      'sync:registerDevice',
+      () => provider.registerDevice({ deviceId: this.deviceId, deviceName: hostname })
+    );
+    this.registeredDeviceKey = key;
+  }
+
   private contextOpKey(ctx: SyncAuthContext, op: string): string {
     return `${ctx.userId}:e${ctx.authEpoch}:${op}`;
   }
@@ -529,37 +632,47 @@ export class AppwriteSyncManager {
    * Cursor-paginates all project rows owned by ctx.userId (handles 100, 200, 201+ projects).
    */
   private async listAllOwnedRemoteProjects(
-    tables: IAppwriteTablesDB,
+    _tables: IAppwriteTablesDB,
     ctx: SyncAuthContext,
     stagePrefix: string
   ): Promise<any[]> {
+    const provider = this.getSyncProviderForContext(ctx);
     const allRows: any[] = [];
     let cursor: string | null = null;
     while (true) {
       this.assertContextCurrent(ctx, `${stagePrefix}:pre-listRows`, false);
-      const queries = [Query.equal('ownerId', ctx.userId), Query.limit(100)];
-      if (cursor) {
-        queries.push(Query.cursorAfter(cursor));
-      }
-      const page: any = await this.executeRemoteWithTimeout(
+      const page: ListRemoteProjectsResult = await this.executeRemoteWithTimeout(
         this.contextOpKey(ctx, `list_projects:${stagePrefix}:${cursor || 'first'}`),
         `${stagePrefix}:listRows`,
-        () => tables.listRows(this.databaseId, 'projects', queries)
+        () => provider.listProjects({ ownerId: ctx.userId, limit: 100, cursor })
       );
       this.assertContextCurrent(ctx, `${stagePrefix}:post-listRows`, false);
-      const pageRows = page.rows || (page as any).documents || [];
-      if (pageRows.length === 0) {
+      if (page.projects.length > 0) {
+        allRows.push(...page.projects.map((p) => this.mapRemoteProjectToLegacyDoc(p)));
+      }
+      if (page.tombstones && page.tombstones.length > 0) {
+        for (const t of page.tombstones) {
+          allRows.push({
+            $id: t.projectId,
+            projectId: t.projectId,
+            ownerId: ctx.userId,
+            title: 'Deleted Project',
+            description: '[DELETED]',
+            isArchived: true,
+            __isTombstone: true,
+            cloudRevision: t.baseRevision ?? 1,
+            headChecksum: null,
+            totalChunks: null,
+            fenceEpoch: null,
+            updatedAt: t.deletedAt || new Date().toISOString(),
+            $updatedAt: t.deletedAt || new Date().toISOString(),
+          });
+        }
+      }
+      if (!page.nextCursor || page.nextCursor === cursor) {
         break;
       }
-      allRows.push(...pageRows);
-      if (pageRows.length < 100) {
-        break;
-      }
-      const lastId = pageRows[pageRows.length - 1]?.$id;
-      if (!lastId || lastId === cursor) {
-        break;
-      }
-      cursor = lastId;
+      cursor = page.nextCursor;
     }
     return allRows;
   }
@@ -1032,7 +1145,7 @@ export class AppwriteSyncManager {
           this.isSyncing = false;
           this.notifyStatus();
           this.scheduleConnectivityProbe();
-          return { processed: 0, errors: ['Appwrite Cloud is currently unreachable.'] };
+          return { processed: 0, errors: ['Cloud sync is currently unreachable.'] };
         }
         this.isOffline = false;
         this.probeFailureCount = 0;
@@ -1045,7 +1158,30 @@ export class AppwriteSyncManager {
         this.isSyncing = false;
         this.notifyStatus();
         this.scheduleConnectivityProbe();
-        return { processed: 0, errors: ['Appwrite Cloud connection check failed.'] };
+        return { processed: 0, errors: ['Cloud sync connection check failed.'] };
+      }
+
+      // 1b. Ensure device is registered with the active sync provider (no-op for Appwrite)
+      const syncProvider = this.getSyncProviderForContext(ctx);
+      try {
+        await this.ensureDeviceRegistered(ctx, syncProvider);
+        if (!this.isContextCurrent(ctx)) {
+          return { processed: processedCount, errors };
+        }
+      } catch (regErr: any) {
+        if (regErr instanceof StaleAuthContextError || !this.isContextCurrent(ctx)) {
+          return { processed: processedCount, errors };
+        }
+        const classifiedReg = classifySyncError(regErr, { phase: 'general' });
+        if (classifiedReg.disposition === 'auth_required') {
+          this.triggerAuthRecovery(ctx);
+        } else if (classifiedReg.disposition === 'protocol_incompatible') {
+          this.protocolIncompatibleError = classifiedReg.message;
+        }
+        this.lastError = classifiedReg.message;
+        this.isSyncing = false;
+        this.notifyStatus();
+        return { processed: 0, errors: [classifiedReg.message] };
       }
 
       // 2. Sync unsynced tombstones for the authenticated user first
@@ -1393,7 +1529,7 @@ export class AppwriteSyncManager {
    * (publication may have committed remotely before the response was lost).
    */
   private isAmbiguousPublishFailure(
-    pubRes?: { statusCode: number; body: any },
+    pubRes?: { statusCode: number; body?: any; code?: string; error?: string },
     err?: any
   ): boolean {
     if (err) {
@@ -1409,7 +1545,7 @@ export class AppwriteSyncManager {
     }
 
     const status = Number(pubRes.statusCode) || 0;
-    const bodyCode = String(pubRes.body?.code || '');
+    const bodyCode = String(pubRes.code || pubRes.body?.code || '');
 
     // Definitive client/auth/fencing rejections
     if (status === 401 || status === 403 || (status >= 400 && status < 500)) {
@@ -1599,7 +1735,7 @@ export class AppwriteSyncManager {
     if (!ctx || ctx.userId !== userId) {
       throw new StaleAuthContextError('reconcileAmbiguousPublish: context invalidated or user mismatch');
     }
-    const tables = this.getTablesForContext(ctx);
+    const provider = this.getSyncProviderForContext(ctx);
 
     let remoteDoc: any = null;
     try {
@@ -1607,7 +1743,7 @@ export class AppwriteSyncManager {
       remoteDoc = await this.executeRemoteWithTimeout(
         this.contextOpKey(ctx, `reconcile_get:${projectId}:r${targetRevision}`),
         'reconcile:getRow',
-        () => tables.getRow(this.databaseId, 'projects', projectId)
+        () => this.fetchRemoteProjectDoc(provider, userId, projectId)
       );
       this.assertContextCurrent(ctx, 'reconcile:post-getRow', false);
     } catch (err: any) {
@@ -1843,7 +1979,7 @@ export class AppwriteSyncManager {
     if (!ctx || ctx.userId !== userId) {
       throw new StaleAuthContextError('handleManifestMismatch: context invalidated or user mismatch');
     }
-    const tables = this.getTablesForContext(ctx);
+    const provider = this.getSyncProviderForContext(ctx);
 
     let remoteDoc: any = null;
     try {
@@ -1851,7 +1987,7 @@ export class AppwriteSyncManager {
       remoteDoc = await this.executeRemoteWithTimeout(
         this.contextOpKey(ctx, `mm_get:${projectId}:r${targetRevision}`),
         'manifestMismatch:getRow',
-        () => tables.getRow(this.databaseId, 'projects', projectId)
+        () => this.fetchRemoteProjectDoc(provider, userId, projectId)
       );
       this.assertContextCurrent(ctx, 'manifestMismatch:post-getRow', false);
     } catch (err: any) {
@@ -1997,14 +2133,12 @@ export class AppwriteSyncManager {
     if (allowSupersede && typeof mismatchedEpoch === 'number' && Number.isInteger(mismatchedEpoch) && mismatchedEpoch >= 1) {
       try {
         this.assertContextCurrent(ctx, 'manifestMismatch:pre-supersede', false);
-        const gatekeeper = this.getGatekeeperForContext(ctx);
         const supRes = await this.executeRemoteWithTimeout(
           this.contextOpKey(ctx, `supersede:${projectId}:r${targetRevision}:e${mismatchedEpoch}`),
           'manifestMismatch:supersedeManifest',
           () =>
-            gatekeeper.execute({
-              syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-              action: 'acquire_lease',
+            provider.acquireLease({
+              ownerId: userId,
               projectId,
               deviceId: this.deviceId,
               expectedBaseRevision,
@@ -2016,19 +2150,19 @@ export class AppwriteSyncManager {
             })
         );
         this.assertContextCurrent(ctx, 'manifestMismatch:post-supersede', false);
-        if (supRes.statusCode === 200 && supRes.body?.success && Number.isInteger(Number(supRes.body?.fenceEpoch))) {
+        if (supRes.ok && Number.isInteger(Number(supRes.fenceEpoch))) {
           return {
             success: false,
-            supersededFenceEpoch: Number(supRes.body.fenceEpoch),
+            supersededFenceEpoch: Number(supRes.fenceEpoch),
           };
         }
         return {
           success: false,
           phase: 'lease',
           statusCode: supRes.statusCode,
-          code: supRes.body?.code,
-          retryAfterMs: parseRetryAfterMs(supRes) ?? undefined,
-          error: `Same-device manifest supersession rejected: ${supRes.body?.error || `HTTP ${supRes.statusCode}`}`,
+          code: supRes.code,
+          retryAfterMs: supRes.retryAfterMs,
+          error: `Same-device manifest supersession rejected: ${supRes.error || `HTTP ${supRes.statusCode}`}`,
         };
       } catch (supErr: any) {
         if (supErr instanceof StaleAuthContextError) {
@@ -2064,8 +2198,7 @@ export class AppwriteSyncManager {
       return { success: false, error: 'Verified cloud account required' };
     }
     const user = { id: ctx.userId };
-    const tables = this.getTablesForContext(ctx);
-    const gatekeeper = this.getGatekeeperForContext(ctx);
+    const provider = this.getSyncProviderForContext(ctx);
 
     const projectId = project.id;
     const localSyncState = this.dbManager.getSyncState(projectId);
@@ -2082,7 +2215,7 @@ export class AppwriteSyncManager {
       remoteDoc = await this.executeRemoteWithTimeout(
         this.contextOpKey(ctx, `upload_get:${projectId}`),
         'upload:getRow',
-        () => tables.getRow(this.databaseId, 'projects', projectId)
+        () => this.fetchRemoteProjectDoc(provider, user.id, projectId)
       );
       this.assertContextCurrent(ctx, 'upload:post-getRow', false);
     } catch (err: any) {
@@ -2224,164 +2357,41 @@ export class AppwriteSyncManager {
     const snapshot = createProjectSnapshot(snapshotProject);
     const chunks = chunkSnapshot(snapshot, DEFAULT_CHUNK_SIZE);
 
-    // 4. Acquire authoritative commit lease bound to manifest via server-side commit-gatekeeper Function
+    // 4. Acquire authoritative commit lease bound to manifest via server-side commit-gatekeeper
     // Never write directly to sync_state from the client.
+    // For Cloudflare, an expired lease during chunk upload (409 stale_fence_epoch) triggers
+    // remote head re-verification and at most one bounded lease reacquisition + chunk re-upload.
     const nowIso = new Date().toISOString();
-    let fenceEpoch: number;
+    let fenceEpoch = 1;
+    let leaseToken: string | undefined;
+    const MAX_LEASE_REACQUISITIONS = provider.providerId === 'cloudflare' ? 1 : 0;
 
-    try {
-      this.assertContextCurrent(ctx, 'upload:pre-acquire_lease', false);
-      const leaseRes = await this.executeRemoteWithTimeout(
-        this.contextOpKey(ctx, `lease:${projectId}:r${targetRevision}`),
-        'upload:acquire_lease',
-        () =>
-          gatekeeper.execute({
-            syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-            action: 'acquire_lease',
-            projectId,
-            deviceId: this.deviceId,
-            expectedBaseRevision,
-            targetRevision,
-            headChecksum: snapshot.checksum,
-            totalChunks: chunks.length,
-          })
-      );
+    for (let leaseAttempt = 0; leaseAttempt <= MAX_LEASE_REACQUISITIONS; leaseAttempt++) {
+      let shouldReacquireLease = false;
 
-      if (leaseRes.statusCode === 200 && leaseRes.body?.success) {
-        fenceEpoch = Number(leaseRes.body.fenceEpoch) || 1;
-      } else if (leaseRes.statusCode === 409) {
-        const code = leaseRes.body?.code;
-        if (code === 'manifest_mismatch') {
-          const mmRes = await this.handleManifestMismatch({
-            ctx,
-            userId: user.id,
-            project,
-            expectedBaseRevision,
-            targetRevision,
-            expectedChecksum: snapshot.checksum,
-            expectedTotalChunks: chunks.length,
-            capturedEditVersion,
-            nowIso,
-            localSyncState,
-            mismatchedEpoch: Number(leaseRes.body?.fenceEpoch),
-            allowSupersede: true,
-          });
-          if (mmRes.supersededFenceEpoch) {
-            fenceEpoch = mmRes.supersededFenceEpoch;
-          } else {
-            return {
-              success: mmRes.success,
-              conflict: mmRes.conflict,
-              phase: mmRes.phase,
-              statusCode: mmRes.statusCode,
-              code: mmRes.code,
-              retryAfterMs: mmRes.retryAfterMs,
-              error: mmRes.error,
-            } as any;
-          }
-        } else {
-
-        let remoteSnapshotJson = '';
-        let remoteChecksum: string | null = null;
-        try {
-          const remoteSnap = await this.fetchRemoteSnapshot(projectId, targetRevision, undefined, ctx);
-          if (verifySnapshotIntegrity(remoteSnap).valid) {
-            remoteSnapshotJson = JSON.stringify(remoteSnap);
-            remoteChecksum = remoteSnap.checksum;
-          }
-        } catch {
-          remoteSnapshotJson = JSON.stringify({
-            remoteRevision: targetRevision,
-            error: leaseRes.body?.error || 'Concurrent revision reserved or committed by another device',
-          });
-        }
-
-        const localSnapshot = createProjectSnapshot(project);
-        this.recordAndNotifyConflict({
-          projectId,
-          localRevision: project.revision,
-          remoteRevision: targetRevision,
-          localSnapshotJson: JSON.stringify(localSnapshot),
-          remoteSnapshotJson,
-        });
-
-        this.dbManager.setSyncState({
-          projectId,
-          cloudRevision: localSyncState?.cloudRevision || expectedBaseRevision,
-          baseRevision: expectedBaseRevision,
-          lastSyncedAt: localSyncState?.lastSyncedAt || null,
-          syncStatus: 'conflict',
-          remoteRevision: targetRevision,
-          remoteUpdatedAt: nowIso,
-          remoteChecksum,
-        });
-
-        return {
-          success: false,
-          conflict: true,
-          error:
-            code === 'lease_held_by_other_device'
-              ? `Concurrent commit conflict: revision ${targetRevision} is already reserved by another device`
-              : `Concurrent commit conflict: ${leaseRes.body?.error || code || 'revision conflict'}`,
-        };
-        }
-      } else {
-        return {
-          success: false,
-          phase: 'lease',
-          statusCode: leaseRes.statusCode,
-          code: leaseRes.body?.code,
-          retryAfterMs: parseRetryAfterMs(leaseRes) ?? undefined,
-          error: `Failed to acquire commit lease: ${leaseRes.body?.error || `HTTP ${leaseRes.statusCode}`}`,
-        } as any;
-      }
-    } catch (leaseErr: any) {
-      if (leaseErr instanceof StaleAuthContextError) {
-        throw leaseErr;
-      }
-      return {
-        success: false,
-        phase: 'lease',
-        statusCode: leaseErr?.code ?? leaseErr?.status ?? (leaseErr instanceof SyncTimeoutError ? 408 : undefined),
-        code: leaseErr?.type ?? leaseErr?.code,
-        retryAfterMs: parseRetryAfterMs(leaseErr) ?? undefined,
-        error: `Failed to reserve commit slot: ${leaseErr?.message || String(leaseErr)}`,
-      } as any;
-    }
-
-    // 4.5 Upload snapshot chunks sequentially via commit-gatekeeper upload_chunks (max 25 per batch)
-    // Only the holder of the active manifest-bound lease reaches this step; no direct project_chunks writes.
-    try {
-      const totalChunks = chunks.length;
-      for (let offset = 0; offset < totalChunks; offset += MAX_UPLOAD_CHUNKS_PER_BATCH) {
-        const batch = chunks.slice(offset, offset + MAX_UPLOAD_CHUNKS_PER_BATCH);
-        this.assertContextCurrent(ctx, 'upload:pre-upload_chunks', false);
-        const batchRes = await this.executeRemoteWithTimeout(
-          this.contextOpKey(ctx, `chunks:${projectId}:r${targetRevision}:f${fenceEpoch}:${offset}`),
-          'upload:upload_chunks',
+      try {
+        this.assertContextCurrent(ctx, 'upload:pre-acquire_lease', false);
+        const leaseRes = await this.executeRemoteWithTimeout(
+          this.contextOpKey(ctx, `lease:${projectId}:r${targetRevision}:a${leaseAttempt}`),
+          'upload:acquire_lease',
           () =>
-            gatekeeper.execute({
-              syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-              action: 'upload_chunks',
+            provider.acquireLease({
+              ownerId: user.id,
               projectId,
               deviceId: this.deviceId,
               expectedBaseRevision,
               targetRevision,
-              fenceEpoch,
               headChecksum: snapshot.checksum,
-              totalChunks,
-              chunks: batch.map((chunk) => ({
-                chunkIndex: chunk.chunkIndex,
-                chunkData: chunk.chunkData,
-                checksum: chunk.checksum,
-                totalChunks: chunk.totalChunks,
-              })),
+              totalChunks: chunks.length,
             })
         );
 
-        if (batchRes.statusCode !== 200 || !batchRes.body?.success) {
-          const code = batchRes.body?.code;
-          if (batchRes.statusCode === 409 && code === 'manifest_mismatch') {
+        if (leaseRes.ok) {
+          fenceEpoch = Number(leaseRes.fenceEpoch) || 1;
+          leaseToken = leaseRes.leaseToken;
+        } else if (leaseRes.statusCode === 409) {
+          const code = leaseRes.code;
+          if (code === 'manifest_mismatch') {
             const mmRes = await this.handleManifestMismatch({
               ctx,
               userId: user.id,
@@ -2393,37 +2403,47 @@ export class AppwriteSyncManager {
               capturedEditVersion,
               nowIso,
               localSyncState,
-              allowSupersede: false,
+              mismatchedEpoch: Number(leaseRes.fenceEpoch),
+              allowSupersede: true,
             });
-            return {
-              success: mmRes.success,
-              conflict: mmRes.conflict,
-              phase: mmRes.phase,
-              statusCode: mmRes.statusCode,
-              code: mmRes.code,
-              retryAfterMs: mmRes.retryAfterMs,
-              error: mmRes.error,
-            } as any;
-          }
+            if (mmRes.supersededFenceEpoch) {
+              fenceEpoch = mmRes.supersededFenceEpoch;
+            } else {
+              return {
+                success: mmRes.success,
+                conflict: mmRes.conflict,
+                phase: mmRes.phase,
+                statusCode: mmRes.statusCode,
+                code: mmRes.code,
+                retryAfterMs: mmRes.retryAfterMs,
+                error: mmRes.error,
+              } as any;
+            }
+          } else {
+            let remoteSnapshotJson = '';
+            let remoteChecksum: string | null = null;
+            try {
+              const remoteSnap = await this.fetchRemoteSnapshot(projectId, targetRevision, undefined, ctx);
+              if (verifySnapshotIntegrity(remoteSnap).valid) {
+                remoteSnapshotJson = JSON.stringify(remoteSnap);
+                remoteChecksum = remoteSnap.checksum;
+              }
+            } catch {
+              remoteSnapshotJson = JSON.stringify({
+                remoteRevision: targetRevision,
+                error: leaseRes.error || 'Concurrent revision reserved or committed by another device',
+              });
+            }
 
-          const isConflict =
-            batchRes.statusCode === 409 &&
-            (code === 'stale_fence_epoch' ||
-              code === 'already_published' ||
-              code === 'stale_base_revision');
-
-          if (isConflict) {
             const localSnapshot = createProjectSnapshot(project);
             this.recordAndNotifyConflict({
               projectId,
               localRevision: project.revision,
               remoteRevision: targetRevision,
               localSnapshotJson: JSON.stringify(localSnapshot),
-              remoteSnapshotJson: JSON.stringify({
-                remoteRevision: targetRevision,
-                error: batchRes.body?.error || code || 'Lease superseded during chunk upload',
-              }),
+              remoteSnapshotJson,
             });
+
             this.dbManager.setSyncState({
               projectId,
               cloudRevision: localSyncState?.cloudRevision || expectedBaseRevision,
@@ -2432,33 +2452,262 @@ export class AppwriteSyncManager {
               syncStatus: 'conflict',
               remoteRevision: targetRevision,
               remoteUpdatedAt: nowIso,
-              remoteChecksum: null,
+              remoteChecksum,
             });
-          }
 
+            return {
+              success: false,
+              conflict: true,
+              error:
+                code === 'lease_held_by_other_device'
+                  ? `Concurrent commit conflict: revision ${targetRevision} is already reserved by another device`
+                  : `Concurrent commit conflict: ${leaseRes.error || code || 'revision conflict'}`,
+            };
+          }
+        } else {
           return {
             success: false,
-            phase: 'upload_chunks',
-            statusCode: batchRes.statusCode,
-            code: batchRes.body?.code,
-            retryAfterMs: parseRetryAfterMs(batchRes) ?? undefined,
-            conflict: isConflict || undefined,
-            error: `Failed to upload snapshot chunks: ${batchRes.body?.error || `HTTP ${batchRes.statusCode}`}`,
+            phase: 'lease',
+            statusCode: leaseRes.statusCode,
+            code: leaseRes.code,
+            retryAfterMs: leaseRes.retryAfterMs,
+            error: `Failed to acquire commit lease: ${leaseRes.error || `HTTP ${leaseRes.statusCode}`}`,
           } as any;
         }
+      } catch (leaseErr: any) {
+        if (leaseErr instanceof StaleAuthContextError) {
+          throw leaseErr;
+        }
+        return {
+          success: false,
+          phase: 'lease',
+          statusCode: leaseErr?.code ?? leaseErr?.status ?? (leaseErr instanceof SyncTimeoutError ? 408 : undefined),
+          code: leaseErr?.type ?? leaseErr?.code,
+          retryAfterMs: parseRetryAfterMs(leaseErr) ?? undefined,
+          error: `Failed to reserve commit slot: ${leaseErr?.message || String(leaseErr)}`,
+        } as any;
       }
-    } catch (chunkErr: any) {
-      if (chunkErr instanceof StaleAuthContextError) {
-        throw chunkErr;
+
+      // 4.5 Upload snapshot chunks sequentially via commit-gatekeeper upload_chunks (max 25 per batch)
+      // Only the holder of the active manifest-bound lease reaches this step; no direct project_chunks writes.
+      try {
+        const totalChunks = chunks.length;
+        for (let offset = 0; offset < totalChunks; offset += MAX_UPLOAD_CHUNKS_PER_BATCH) {
+          const batch = chunks.slice(offset, offset + MAX_UPLOAD_CHUNKS_PER_BATCH);
+          this.assertContextCurrent(ctx, 'upload:pre-upload_chunks', false);
+          const batchRes = await this.executeRemoteWithTimeout(
+            this.contextOpKey(ctx, `chunks:${projectId}:r${targetRevision}:f${fenceEpoch}:${offset}`),
+            'upload:upload_chunks',
+            () =>
+              provider.uploadChunks({
+                ownerId: user.id,
+                projectId,
+                deviceId: this.deviceId,
+                expectedBaseRevision,
+                targetRevision,
+                fenceEpoch,
+                leaseToken,
+                headChecksum: snapshot.checksum,
+                totalChunks,
+                chunks: batch.map((chunk) => ({
+                  chunkIndex: chunk.chunkIndex,
+                  chunkData: chunk.chunkData,
+                  checksum: chunk.checksum,
+                  totalChunks: chunk.totalChunks,
+                })),
+              })
+          );
+
+          if (!batchRes.ok) {
+            const code = batchRes.code;
+            if (batchRes.statusCode === 409 && code === 'manifest_mismatch') {
+              const mmRes = await this.handleManifestMismatch({
+                ctx,
+                userId: user.id,
+                project,
+                expectedBaseRevision,
+                targetRevision,
+                expectedChecksum: snapshot.checksum,
+                expectedTotalChunks: chunks.length,
+                capturedEditVersion,
+                nowIso,
+                localSyncState,
+                allowSupersede: false,
+              });
+              return {
+                success: mmRes.success,
+                conflict: mmRes.conflict,
+                phase: mmRes.phase,
+                statusCode: mmRes.statusCode,
+                code: mmRes.code,
+                retryAfterMs: mmRes.retryAfterMs,
+                error: mmRes.error,
+              } as any;
+            }
+
+            if (batchRes.statusCode === 409 && code === 'stale_fence_epoch' && provider.providerId === 'cloudflare') {
+              this.assertContextCurrent(ctx, 'upload:pre-lease-recheck', false);
+              let latestRemoteDoc: any = null;
+              try {
+                latestRemoteDoc = await this.executeRemoteWithTimeout(
+                  this.contextOpKey(ctx, `recheck:${projectId}:a${leaseAttempt}`),
+                  'upload:recheckHead',
+                  () => this.fetchRemoteProjectDoc(provider, user.id, projectId)
+                );
+              } catch (recheckErr: any) {
+                if (recheckErr instanceof StaleAuthContextError) {
+                  throw recheckErr;
+                }
+                if (recheckErr?.code !== 404 && recheckErr?.status !== 404) {
+                  return {
+                    success: false,
+                    phase: 'upload_chunks',
+                    statusCode: 409,
+                    code: 'stale_fence_epoch',
+                    retryAfterMs: batchRes.retryAfterMs,
+                    error: `Failed to verify remote head after lease expiry: ${recheckErr?.message || String(recheckErr)}`,
+                  } as any;
+                }
+              }
+
+              if (latestRemoteDoc && this.isRemoteTombstoneDoc(latestRemoteDoc)) {
+                const localSnapshot = createProjectSnapshot(project);
+                this.recordAndNotifyConflict({
+                  projectId,
+                  localRevision: project.revision,
+                  remoteRevision: Number(latestRemoteDoc.cloudRevision) || targetRevision,
+                  localSnapshotJson: JSON.stringify(localSnapshot),
+                  remoteSnapshotJson: JSON.stringify({
+                    remoteRevision: Number(latestRemoteDoc.cloudRevision) || targetRevision,
+                    error: 'Remote project was deleted while uploading snapshot chunks',
+                  }),
+                });
+                this.dbManager.setSyncState({
+                  projectId,
+                  cloudRevision: localSyncState?.cloudRevision || expectedBaseRevision,
+                  baseRevision: expectedBaseRevision,
+                  lastSyncedAt: localSyncState?.lastSyncedAt || null,
+                  syncStatus: 'conflict',
+                  remoteRevision: Number(latestRemoteDoc.cloudRevision) || targetRevision,
+                  remoteUpdatedAt: nowIso,
+                  remoteChecksum: null,
+                });
+                return {
+                  success: false,
+                  conflict: true,
+                  phase: 'upload_chunks',
+                  statusCode: 409,
+                  code: 'project_deleted',
+                  error: 'Remote project was deleted while uploading snapshot chunks',
+                } as any;
+              }
+
+              if (latestRemoteDoc && Number(latestRemoteDoc.cloudRevision) > expectedBaseRevision) {
+                const actualRemoteRev = Number(latestRemoteDoc.cloudRevision);
+                const localSnapshot = createProjectSnapshot(project);
+                this.recordAndNotifyConflict({
+                  projectId,
+                  localRevision: project.revision,
+                  remoteRevision: actualRemoteRev,
+                  localSnapshotJson: JSON.stringify(localSnapshot),
+                  remoteSnapshotJson: JSON.stringify({
+                    remoteRevision: actualRemoteRev,
+                    error: `Remote project advanced to revision ${actualRemoteRev} during chunk upload`,
+                  }),
+                });
+                this.dbManager.setSyncState({
+                  projectId,
+                  cloudRevision: actualRemoteRev,
+                  baseRevision: expectedBaseRevision,
+                  lastSyncedAt: localSyncState?.lastSyncedAt || null,
+                  syncStatus: 'conflict',
+                  remoteRevision: actualRemoteRev,
+                  remoteUpdatedAt: latestRemoteDoc.$updatedAt || nowIso,
+                  remoteChecksum: latestRemoteDoc.headChecksum || null,
+                });
+                return {
+                  success: false,
+                  conflict: true,
+                  phase: 'upload_chunks',
+                  statusCode: 409,
+                  code: 'stale_base_revision',
+                  error: `Remote project has newer revision (${actualRemoteRev} > base ${expectedBaseRevision})`,
+                } as any;
+              }
+
+              if (leaseAttempt < MAX_LEASE_REACQUISITIONS) {
+                shouldReacquireLease = true;
+                break;
+              }
+
+              return {
+                success: false,
+                phase: 'upload_chunks',
+                statusCode: 409,
+                code: 'stale_fence_epoch',
+                retryAfterMs: batchRes.retryAfterMs,
+                error: 'Failed to upload snapshot chunks: commit lease expired after reacquisition retry',
+              } as any;
+            }
+
+            const isConflict =
+              batchRes.statusCode === 409 &&
+              (code === 'stale_fence_epoch' ||
+                code === 'already_published' ||
+                code === 'stale_base_revision');
+
+            if (isConflict) {
+              const localSnapshot = createProjectSnapshot(project);
+              this.recordAndNotifyConflict({
+                projectId,
+                localRevision: project.revision,
+                remoteRevision: targetRevision,
+                localSnapshotJson: JSON.stringify(localSnapshot),
+                remoteSnapshotJson: JSON.stringify({
+                  remoteRevision: targetRevision,
+                  error: batchRes.error || code || 'Lease superseded during chunk upload',
+                }),
+              });
+              this.dbManager.setSyncState({
+                projectId,
+                cloudRevision: localSyncState?.cloudRevision || expectedBaseRevision,
+                baseRevision: expectedBaseRevision,
+                lastSyncedAt: localSyncState?.lastSyncedAt || null,
+                syncStatus: 'conflict',
+                remoteRevision: targetRevision,
+                remoteUpdatedAt: nowIso,
+                remoteChecksum: null,
+              });
+            }
+
+            return {
+              success: false,
+              phase: 'upload_chunks',
+              statusCode: batchRes.statusCode,
+              code: batchRes.code,
+              retryAfterMs: batchRes.retryAfterMs,
+              conflict: isConflict || undefined,
+              error: `Failed to upload snapshot chunks: ${batchRes.error || `HTTP ${batchRes.statusCode}`}`,
+            } as any;
+          }
+        }
+      } catch (chunkErr: any) {
+        if (chunkErr instanceof StaleAuthContextError) {
+          throw chunkErr;
+        }
+        return {
+          success: false,
+          phase: 'upload_chunks',
+          statusCode: chunkErr?.code ?? chunkErr?.status ?? (chunkErr instanceof SyncTimeoutError ? 408 : undefined),
+          code: chunkErr?.type ?? chunkErr?.code,
+          retryAfterMs: parseRetryAfterMs(chunkErr) ?? undefined,
+          error: `Failed to upload snapshot chunks: ${chunkErr.message || String(chunkErr)}`,
+        } as any;
       }
-      return {
-        success: false,
-        phase: 'upload_chunks',
-        statusCode: chunkErr?.code ?? chunkErr?.status ?? (chunkErr instanceof SyncTimeoutError ? 408 : undefined),
-        code: chunkErr?.type ?? chunkErr?.code,
-        retryAfterMs: parseRetryAfterMs(chunkErr) ?? undefined,
-        error: `Failed to upload snapshot chunks: ${chunkErr.message || String(chunkErr)}`,
-      } as any;
+
+      if (!shouldReacquireLease) {
+        break;
+      }
     }
 
     // 5. Authoritative fenced publication via commit-gatekeeper Function
@@ -2469,23 +2718,25 @@ export class AppwriteSyncManager {
         this.contextOpKey(ctx, `publish:${projectId}:r${targetRevision}:f${fenceEpoch}`),
         'upload:publish',
         () =>
-          gatekeeper.execute({
-            syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-            action: 'publish',
+          provider.publishRevision({
+            ownerId: user.id,
             projectId,
             deviceId: this.deviceId,
             expectedBaseRevision,
             targetRevision,
             fenceEpoch,
+            leaseToken,
             headChecksum: snapshot.checksum,
             totalChunks: chunks.length,
             title: project.title,
             description: project.metadata?.basedOn || project.metadata?.author || '',
+            contentUpdatedAt: nowIso,
+            isArchived: false,
           })
       );
 
-      if (pubRes.statusCode !== 200 || !pubRes.body?.success) {
-        const pubCode = pubRes.body?.code;
+      if (!pubRes.ok) {
+        const pubCode = pubRes.code;
         if (pubRes.statusCode === 409 && pubCode === 'manifest_mismatch') {
           const mmRes = await this.handleManifestMismatch({
             ctx,
@@ -2519,7 +2770,7 @@ export class AppwriteSyncManager {
             localRevision: project.revision,
             remoteRevision: targetRevision,
             localSnapshotJson: JSON.stringify(localSnapshot),
-            remoteSnapshotJson: JSON.stringify({ remoteRevision: targetRevision, error: pubRes.body?.error }),
+            remoteSnapshotJson: JSON.stringify({ remoteRevision: targetRevision, error: pubRes.error }),
           });
           this.dbManager.setSyncState({
             projectId,
@@ -2534,7 +2785,7 @@ export class AppwriteSyncManager {
           return {
             success: false,
             conflict: true,
-            error: `Gatekeeper publication rejected: ${pubRes.body?.error || `HTTP ${pubRes.statusCode}`}`,
+            error: `Gatekeeper publication rejected: ${pubRes.error || `HTTP ${pubRes.statusCode}`}`,
           };
         }
 
@@ -2557,9 +2808,9 @@ export class AppwriteSyncManager {
           success: false,
           phase: 'publish',
           statusCode: pubRes.statusCode,
-          code: pubRes.body?.code,
-          retryAfterMs: parseRetryAfterMs(pubRes) ?? undefined,
-          error: `Gatekeeper publication rejected: ${pubRes.body?.error || `HTTP ${pubRes.statusCode}`}`,
+          code: pubRes.code,
+          retryAfterMs: pubRes.retryAfterMs,
+          error: `Gatekeeper publication rejected: ${pubRes.error || `HTTP ${pubRes.statusCode}`}`,
         } as any;
       }
     } catch (pubErr: any) {
@@ -2608,7 +2859,7 @@ export class AppwriteSyncManager {
     if (!ctx) {
       return { success: false, error: 'Verified cloud account required' };
     }
-    const tables = this.getTablesForContext(ctx);
+    const provider = this.getSyncProviderForContext(ctx);
 
     // Capture local edit generation and sync state before starting any remote network I/O
     const capturedSyncState = this.dbManager.getSyncState(projectId);
@@ -2626,7 +2877,7 @@ export class AppwriteSyncManager {
       const remoteDoc = await this.executeRemoteWithTimeout(
         this.contextOpKey(ctx, `download_get:${projectId}`),
         'download:getRow',
-        () => tables.getRow(this.databaseId, 'projects', projectId)
+        () => this.fetchRemoteProjectDoc(provider, ctx.userId, projectId)
       );
       this.assertContextCurrent(ctx, 'download:post-getRow', false);
       if (!this.isValidOwner(remoteDoc.ownerId, ctx.userId)) {
@@ -2752,39 +3003,22 @@ export class AppwriteSyncManager {
     if (!ctx) {
       throw new Error(`Security validation failed: authenticated user required to fetch chunks for ${projectId} r${revision}`);
     }
-    const tables = this.getTablesForContext(ctx);
+    const provider = this.getSyncProviderForContext(ctx);
 
-    const rawChunks: any[] = [];
-    let chunkCursor: string | null = null;
-    while (true) {
-      this.assertContextCurrent(ctx, 'fetchRemoteSnapshot:pre-listRows', false);
-      const queries = [
-        Query.equal('projectId', projectId),
-        Query.equal('cloudRevision', revision),
-        Query.equal('ownerId', ctx.userId),
-        Query.orderAsc('chunkIndex'),
-        Query.limit(100),
-      ];
-      if (chunkCursor) {
-        queries.push(Query.cursorAfter(chunkCursor));
-      }
-
-      const result: any = await this.executeRemoteWithTimeout(
-        this.contextOpKey(ctx, `chunks_list:${projectId}:${revision}:${chunkCursor || 'first'}`),
-        'fetchRemoteSnapshot:listRows',
-        () => tables.listRows(this.databaseId, 'project_chunks', queries)
-      );
-      this.assertContextCurrent(ctx, 'fetchRemoteSnapshot:post-listRows', false);
-      const pageRows = result.rows || (result as any).documents || [];
-      if (pageRows.length === 0) {
-        break;
-      }
-      rawChunks.push(...pageRows);
-      if (pageRows.length < 100) {
-        break;
-      }
-      chunkCursor = pageRows[pageRows.length - 1].$id;
-    }
+    this.assertContextCurrent(ctx, 'fetchRemoteSnapshot:pre-listRows', false);
+    const dlRes = await this.executeRemoteWithTimeout(
+      this.contextOpKey(ctx, `chunks_list:${projectId}:${revision}`),
+      'fetchRemoteSnapshot:listRows',
+      () =>
+        provider.downloadRevisionChunks({
+          ownerId: ctx.userId,
+          projectId,
+          cloudRevision: revision,
+          expectedTotalChunks: validatedTotalChunks,
+        })
+    );
+    this.assertContextCurrent(ctx, 'fetchRemoteSnapshot:post-listRows', false);
+    const rawChunks = dlRes.chunks;
 
     if (rawChunks.length === 0) {
       throw new Error(`No snapshot chunks found for project ${projectId} r${revision}`);
@@ -2796,7 +3030,7 @@ export class AppwriteSyncManager {
       );
     }
 
-    const chunks: ProjectChunk[] = rawChunks.map((doc: any) => {
+    const chunks: ProjectChunk[] = rawChunks.map((doc) => {
       if (!this.isValidOwner(doc.ownerId, ctx.userId)) {
         throw new Error(`Security validation failed: chunk owner (${doc.ownerId}) is missing, invalid, or does not match authenticated user (${ctx.userId})`);
       }
@@ -2973,7 +3207,6 @@ export class AppwriteSyncManager {
     if (!ctx) {
       return { success: false, error: 'Verified cloud account required' };
     }
-    const gatekeeper = this.getGatekeeperForContext(ctx);
 
     const tomb = this.dbManager.getTombstone(projectId);
     // Quarantine unowned legacy tombstones (ownerId === null) and never submit them automatically
@@ -3006,14 +3239,14 @@ export class AppwriteSyncManager {
     }
 
     const expectedBaseRevision = tomb.baseRevision ?? 0;
+    const provider = this.getSyncProviderForContext(ctx);
     this.assertContextCurrent(ctx, 'deleteRemoteProject:pre-execute', false);
     const delRes = await this.executeRemoteWithTimeout(
       this.contextOpKey(ctx, `delete:${projectId}:b${expectedBaseRevision}`),
       'deleteRemoteProject:execute',
       () =>
-        gatekeeper.execute({
-          syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-          action: 'delete_project',
+        provider.deleteProject({
+          ownerId: ctx.userId,
           projectId,
           deviceId: this.deviceId,
           expectedBaseRevision,
@@ -3021,14 +3254,14 @@ export class AppwriteSyncManager {
     );
     this.assertContextCurrent(ctx, 'deleteRemoteProject:post-execute', false);
 
-    if ((delRes.statusCode === 200 && delRes.body?.success) || delRes.statusCode === 404) {
+    if (delRes.ok || delRes.statusCode === 404) {
       return { success: true };
     }
 
-    if (delRes.statusCode === 409 && delRes.body?.code === 'stale_base_revision') {
-      const currentHeadRevision = Number(delRes.body?.currentHeadRevision) || expectedBaseRevision + 1;
+    if (delRes.statusCode === 409 && delRes.code === 'stale_base_revision') {
+      const currentHeadRevision = Number(delRes.currentHeadRevision) || expectedBaseRevision + 1;
       const errMsg =
-        delRes.body?.error ||
+        delRes.error ||
         `Cannot delete remote project ${projectId}: cloud head advanced to revision ${currentHeadRevision} (local tombstone base ${expectedBaseRevision}).`;
 
       this.assertContextCurrent(ctx, 'deleteRemoteProject:pre-conflictRecord', false);
@@ -3063,9 +3296,9 @@ export class AppwriteSyncManager {
       };
     }
 
-    const errObj: any = new Error(delRes.body?.error || `Gatekeeper delete_project failed with HTTP ${delRes.statusCode}`);
+    const errObj: any = new Error(delRes.error || `Gatekeeper delete_project failed with HTTP ${delRes.statusCode}`);
     errObj.statusCode = delRes.statusCode;
-    if (delRes.body?.code) errObj.code = delRes.body.code;
+    if (delRes.code) errObj.code = delRes.code;
     const retryAfter = parseRetryAfterMs(delRes);
     if (retryAfter) errObj.retryAfterMs = retryAfter;
     throw errObj;
@@ -3085,7 +3318,8 @@ export class AppwriteSyncManager {
     const localMap = new Map<string, any>(localProjects.map((p) => [p.id, p]));
 
     const remoteRows = await this.listAllOwnedRemoteProjects(tables, ctx, 'initialSync');
-    const remoteMap = new Map<string, any>(remoteRows.map((d: any) => [d.$id, d]));
+    const activeRemoteRows = remoteRows.filter((d: any) => !this.isRemoteTombstoneDoc(d));
+    const remoteMap = new Map<string, any>(activeRemoteRows.map((d: any) => [d.$id, d]));
 
     const allProjectIds = new Set<string>([...localMap.keys(), ...remoteMap.keys()]);
     const items: InitialSyncComparisonItem[] = [];
@@ -3313,11 +3547,18 @@ export class AppwriteSyncManager {
   ): Promise<{ success: boolean; queuedForUpload?: boolean; code?: 'stale_local_version' | 'owner_mismatch'; error?: string }> {
     const conflict = this.dbManager.getConflict(conflictId);
     if (!conflict) {
-      return { success: false, error: 'Conflict not found' };
+      return { success: false, error: 'Conflict record not found.' };
+    }
+    if (conflict.resolvedAt) {
+      return { success: true };
     }
     const ctx = this.resolveActiveSyncContext(undefined, false);
     const currentUser = this.cloudManager.getCurrentUser();
-    const currentUserId = ctx?.userId ?? currentUser?.id ?? null;
+    const localActorId =
+      typeof this.cloudManager.getLocalActorId === 'function'
+        ? this.cloudManager.getLocalActorId()
+        : null;
+    const currentUserId = ctx?.userId ?? currentUser?.id ?? localActorId ?? null;
     if (conflict.ownerId && currentUserId !== conflict.ownerId) {
       return {
         success: false,
@@ -3325,17 +3566,60 @@ export class AppwriteSyncManager {
         error: 'Cannot resolve conflict belonging to another account.',
       };
     }
-    if (choice !== 'keep_local' && !ctx) {
-      return { success: false, error: 'Verified cloud account required' };
-    }
-    const tables = ctx ? this.getTablesForContext(ctx) : this.tables;
 
     const capturedSyncState = this.dbManager.getSyncState(conflict.projectId);
     const capturedEditVersion = capturedSyncState?.localEditVersion ?? 0;
 
     try {
-      const localSnapshot: ProjectSnapshot & { tombstone?: boolean } = JSON.parse(conflict.localSnapshotJson);
-      let remoteSnapshot: ProjectSnapshot = JSON.parse(conflict.remoteSnapshotJson);
+      let parsedLocal: any = null;
+      try {
+        parsedLocal = JSON.parse(conflict.localSnapshotJson);
+      } catch {
+        parsedLocal = null;
+      }
+
+      const localSnapshot: (ProjectSnapshot & { tombstone?: boolean }) | null = parsedLocal;
+      let remoteSnapshot: (ProjectSnapshot & { note?: string; error?: string }) | null = null;
+      try {
+        remoteSnapshot = JSON.parse(conflict.remoteSnapshotJson);
+      } catch {
+        remoteSnapshot = null;
+      }
+      let resolvedRemoteRevision = conflict.remoteRevision;
+
+      /**
+       * Recovers the authoritative local ScriptProject from:
+       * 1) `parsedLocal.project` (standard ProjectSnapshot wrapper)
+       * 2) `parsedLocal` directly (legacy/pre-deletion `recovery_` bare ScriptProject format)
+       * 3) Live SQLite `projects` + `drafts` tables if conflict snapshot JSON is missing or corrupted
+       */
+      const recoverLocalProject = (): ScriptProject | null => {
+        if (parsedLocal && typeof parsedLocal === 'object') {
+          if (parsedLocal.project && typeof parsedLocal.project === 'object') {
+            try {
+              return validateScriptProject(parsedLocal.project);
+            } catch {
+              // Fall through to authoritative DB lookup
+            }
+          }
+          if (typeof parsedLocal.schemaVersion === 'number' && Array.isArray(parsedLocal.drafts)) {
+            try {
+              return validateScriptProject(parsedLocal);
+            } catch {
+              // Fall through to authoritative DB lookup
+            }
+          }
+        }
+        const liveProject = this.dbManager.getProject(conflict.projectId, currentUserId);
+        if (liveProject) {
+          try {
+            return validateScriptProject(liveProject);
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      };
 
       // Explicit tombstone-aware conflict resolution before normal project conflict logic
       if (localSnapshot?.tombstone) {
@@ -3360,10 +3644,11 @@ export class AppwriteSyncManager {
             return { success: false, error: 'Verified cloud account required to restore remote project.' };
           }
           this.assertContextCurrent(ctx, 'resolveConflict:tombstoneKeepRemote:pre-getRow', false);
+          const provider = this.getSyncProviderForContext(ctx);
           const remoteDoc = await this.executeRemoteWithTimeout(
             this.contextOpKey(ctx, `resolve_tomb_get:${conflict.projectId}`),
             'resolveConflict:getRow',
-            () => tables.getRow(this.databaseId, 'projects', conflict.projectId)
+            () => this.fetchRemoteProjectDoc(provider, user.id, conflict.projectId)
           );
           this.assertContextCurrent(ctx, 'resolveConflict:tombstoneKeepRemote:post-getRow', false);
           if (!this.isValidOwner(remoteDoc.ownerId, user.id)) {
@@ -3414,9 +3699,17 @@ export class AppwriteSyncManager {
       }
 
       if (choice === 'keep_local') {
-        // Increment revision beyond remote and atomically persist project, baseRevision, queue, and conflict resolution
-        const nextRevision = Math.max(conflict.localRevision, conflict.remoteRevision) + 1;
-        const updatedLocal = { ...localSnapshot.project, revision: nextRevision };
+        const localProject = recoverLocalProject();
+        if (!localProject) {
+          return {
+            success: false,
+            error:
+              'Local project data could not be recovered from the conflict record or local database.',
+          };
+        }
+        // Increment local edit revision and rebase cloud baseRevision to remoteRevision
+        const nextRevision = Math.max(conflict.localRevision, localProject.revision || 1, conflict.remoteRevision) + 1;
+        const updatedLocal = { ...localProject, revision: nextRevision };
         const { localEditVersion } = this.dbManager.resolveConflictKeepLocalAtomic({
           conflictId,
           project: updatedLocal,
@@ -3453,6 +3746,16 @@ export class AppwriteSyncManager {
             this.notifyStatus();
             return { success: true };
           }
+          if ((uploadRes as any).conflict) {
+            this.notifyStatus();
+            return {
+              success: false,
+              error:
+                uploadRes.error === 'Project was deleted remotely.'
+                  ? 'This project was deleted in the cloud. Use "Save Separate Duplicate Copy" to keep your local version as a new project.'
+                  : uploadRes.error || 'A newer cloud conflict was detected while publishing.',
+            };
+          }
           this.notifyStatus();
           return { success: true, queuedForUpload: true };
         } catch (uploadErr: any) {
@@ -3463,142 +3766,251 @@ export class AppwriteSyncManager {
           return { success: true, queuedForUpload: true };
         }
       } else if (choice === 'keep_remote') {
-        if (!ctx) {
+        let remoteDeletedInCloud = false;
+        if (!remoteSnapshot?.project) {
+          // If this is a pre-deletion recovery record or cached remote-tombstone conflict,
+          // we can check cloud if online, or accept the deletion if offline/tombstoned.
+          const isLocalTombstone = this.dbManager.isTombstoned(conflict.projectId);
+          const isCachedTombstone = Boolean((remoteSnapshot as any)?.tombstone);
+          if (!ctx) {
+            if ((isLocalTombstone && remoteSnapshot?.note) || isCachedTombstone) {
+              remoteDeletedInCloud = true;
+            } else {
+              return {
+                success: false,
+                error: 'Verified cloud account required to download the latest cloud version.',
+              };
+            }
+          } else {
+            this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:pre-getRow', false);
+            const provider = this.getSyncProviderForContext(ctx);
+            try {
+              const remoteDoc = await this.executeRemoteWithTimeout(
+                this.contextOpKey(ctx, `resolve_get:${conflict.projectId}`),
+                'resolveConflict:getRow',
+                () => this.fetchRemoteProjectDoc(provider, currentUserId, conflict.projectId)
+              );
+              this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:post-getRow', false);
+              if (remoteDoc.isArchived && String(remoteDoc.description || '').includes('[DELETED]')) {
+                remoteDeletedInCloud = true;
+              } else {
+                resolvedRemoteRevision = Number(remoteDoc.cloudRevision) || conflict.remoteRevision;
+                remoteSnapshot = await this.fetchRemoteSnapshot(
+                  conflict.projectId,
+                  resolvedRemoteRevision,
+                  {
+                    expectedChecksum: remoteDoc.headChecksum,
+                    expectedTotalChunks: remoteDoc.totalChunks,
+                    requireHeadMetadata: true,
+                  },
+                  ctx
+                );
+                this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:post-fetch', false);
+              }
+            } catch (getErr: any) {
+              if ((getErr?.code === 404 || getErr?.status === 404) && (isLocalTombstone || remoteSnapshot?.note)) {
+                remoteDeletedInCloud = true;
+              } else {
+                throw getErr;
+              }
+            }
+          }
+        } else if (ctx) {
+          this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:pre-apply', false);
+        } else if (!currentUserId || currentUserId !== conflict.ownerId) {
           return { success: false, error: 'Verified cloud account required' };
         }
-        if (!remoteSnapshot?.project) {
-          this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:pre-getRow', false);
-          const remoteDoc = await this.executeRemoteWithTimeout(
-            this.contextOpKey(ctx, `resolve_get:${conflict.projectId}`),
-            'resolveConflict:getRow',
-            () => tables.getRow(this.databaseId, 'projects', conflict.projectId)
-          );
-          this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:post-getRow', false);
-          remoteSnapshot = await this.fetchRemoteSnapshot(
-            conflict.projectId,
-            conflict.remoteRevision,
-            {
-              expectedChecksum: remoteDoc.headChecksum,
-              expectedTotalChunks: remoteDoc.totalChunks,
-              requireHeadMetadata: true,
-            },
-            ctx
-          );
-          this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:post-fetch', false);
+
+        if (remoteDeletedInCloud) {
+          if (currentUserId) {
+            this.dbManager.deleteProject(conflict.projectId, currentUserId);
+          }
+          this.dbManager.resolveConflict(conflictId, 'keep_remote', currentUserId);
+          this.notifyStatus();
+          return { success: true };
         }
 
-        // Atomically overwrite local project with remote snapshot only if no newer local edit occurred
-        this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:pre-apply', false);
-        const applyRes = this.dbManager.applyRemoteProjectSnapshot(
-          remoteSnapshot.project,
-          {
+        if (!remoteSnapshot?.project) {
+          return { success: false, error: 'Cloud snapshot is missing or unavailable.' };
+        }
+        const remoteIntegrity = verifySnapshotIntegrity(remoteSnapshot);
+        if (!remoteIntegrity.valid) {
+          return { success: false, error: `Cloud snapshot integrity check failed: ${remoteIntegrity.error}` };
+        }
+
+        // Atomically overwrite local project with remote snapshot and mark conflict resolved
+        if (ctx) {
+          this.assertContextCurrent(ctx, 'resolveConflict:keepRemote:pre-apply', false);
+        }
+        const applyRes = this.dbManager.resolveConflictKeepRemoteAtomic({
+          conflictId,
+          remoteProject: remoteSnapshot.project,
+          syncState: {
             projectId: conflict.projectId,
             ownerId: currentUserId,
-            cloudRevision: conflict.remoteRevision,
-            baseRevision: conflict.remoteRevision,
+            cloudRevision: resolvedRemoteRevision,
+            baseRevision: resolvedRemoteRevision,
             lastSyncedAt: new Date().toISOString(),
             syncStatus: 'clean',
             lastError: null,
           },
-          {
-            expectedLocalEditVersion: capturedEditVersion,
-            rejectPendingUpload: false,
-            expectedOwnerId: currentUserId,
-          }
-        );
+          expectedLocalEditVersion: capturedEditVersion,
+          expectedOwnerId: currentUserId,
+        });
         if (!applyRes.applied) {
           return {
             success: false,
             code: applyRes.reason,
-            error: 'Cannot apply remote conflict resolution: local project was edited concurrently.',
+            error:
+              applyRes.reason === 'owner_mismatch'
+                ? 'Cannot apply remote conflict resolution: project ownership mismatch.'
+                : 'Cannot apply remote conflict resolution: local project was edited concurrently.',
           };
         }
-        this.dbManager.resolveConflict(conflictId, 'keep_remote', currentUserId);
       } else if (choice === 'save_duplicate') {
-        if (!ctx) {
-          return { success: false, error: 'Verified cloud account required' };
-        }
-        if (!remoteSnapshot?.project) {
-          this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:pre-getRow', false);
-          const remoteDoc = await this.executeRemoteWithTimeout(
-            this.contextOpKey(ctx, `resolve_dup_get:${conflict.projectId}`),
-            'resolveConflict:getRow',
-            () => tables.getRow(this.databaseId, 'projects', conflict.projectId)
-          );
-          this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:post-getRow', false);
-          remoteSnapshot = await this.fetchRemoteSnapshot(
-            conflict.projectId,
-            conflict.remoteRevision,
-            {
-              expectedChecksum: remoteDoc.headChecksum,
-              expectedTotalChunks: remoteDoc.totalChunks,
-              requireHeadMetadata: true,
-            },
-            ctx
-          );
-          this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:post-fetch', false);
-        }
-
-        // Atomically apply remote snapshot to original project first, guarding against concurrent local edits
-        this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:pre-apply', false);
-        const applyRes = this.dbManager.applyRemoteProjectSnapshot(
-          remoteSnapshot.project,
-          {
-            projectId: conflict.projectId,
-            ownerId: currentUserId,
-            cloudRevision: conflict.remoteRevision,
-            baseRevision: conflict.remoteRevision,
-            lastSyncedAt: new Date().toISOString(),
-            syncStatus: 'clean',
-            lastError: null,
-          },
-          {
-            expectedLocalEditVersion: capturedEditVersion,
-            rejectPendingUpload: false,
-            expectedOwnerId: currentUserId,
-          }
-        );
-        if (!applyRes.applied) {
+        const localProject = recoverLocalProject();
+        if (!localProject) {
           return {
             success: false,
-            code: applyRes.reason,
-            error: 'Cannot apply remote conflict resolution: local project was edited concurrently.',
+            error:
+              'Local project data could not be recovered from the conflict record or local database.',
           };
         }
 
-        // Fork local project into a separate copy with a fresh ID
-        const duplicateId = 'proj_' + Math.random().toString(36).substring(2, 10);
-        const duplicateTitle = `${localSnapshot.project.title || 'Screenplay'} (Conflict Copy)`;
+        let skipOriginalUpdate = false;
+        if (!remoteSnapshot?.project) {
+          const isLocalTombstone = this.dbManager.isTombstoned(conflict.projectId);
+          const isCachedTombstone = Boolean((remoteSnapshot as any)?.tombstone);
+          if (!ctx) {
+            if ((isLocalTombstone && remoteSnapshot?.note) || isCachedTombstone) {
+              skipOriginalUpdate = true;
+            } else {
+              return {
+                success: false,
+                error: 'Verified cloud account required to download the latest cloud version.',
+              };
+            }
+          } else {
+            this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:pre-getRow', false);
+            const provider = this.getSyncProviderForContext(ctx);
+            try {
+              const remoteDoc = await this.executeRemoteWithTimeout(
+                this.contextOpKey(ctx, `resolve_dup_get:${conflict.projectId}`),
+                'resolveConflict:getRow',
+                () => this.fetchRemoteProjectDoc(provider, currentUserId, conflict.projectId)
+              );
+              this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:post-getRow', false);
+              if (remoteDoc.isArchived && String(remoteDoc.description || '').includes('[DELETED]')) {
+                skipOriginalUpdate = true;
+              } else {
+                resolvedRemoteRevision = Number(remoteDoc.cloudRevision) || conflict.remoteRevision;
+                remoteSnapshot = await this.fetchRemoteSnapshot(
+                  conflict.projectId,
+                  resolvedRemoteRevision,
+                  {
+                    expectedChecksum: remoteDoc.headChecksum,
+                    expectedTotalChunks: remoteDoc.totalChunks,
+                    requireHeadMetadata: true,
+                  },
+                  ctx
+                );
+                this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:post-fetch', false);
+              }
+            } catch (getErr: any) {
+              if ((getErr?.code === 404 || getErr?.status === 404) && (isLocalTombstone || remoteSnapshot?.note)) {
+                skipOriginalUpdate = true;
+              } else {
+                throw getErr;
+              }
+            }
+          }
+        } else if (ctx) {
+          this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:pre-apply', false);
+        } else if (!currentUserId || currentUserId !== conflict.ownerId) {
+          return { success: false, error: 'Verified cloud account required' };
+        }
+
+        if (!skipOriginalUpdate) {
+          if (!remoteSnapshot?.project) {
+            return { success: false, error: 'Cloud snapshot is missing or unavailable.' };
+          }
+          const remoteIntegrity = verifySnapshotIntegrity(remoteSnapshot);
+          if (!remoteIntegrity.valid) {
+            return { success: false, error: `Cloud snapshot integrity check failed: ${remoteIntegrity.error}` };
+          }
+        }
+
+        // Deterministic duplicate IDs prevent duplicate project creation on retries
+        const duplicateId =
+          'proj_dup_' + crypto.createHash('sha256').update(conflictId).digest('hex').slice(0, 12);
+        const duplicateTitle = `${localProject.title || 'Screenplay'} (Conflict Copy)`;
 
         const idMap = new Map<string, string>();
-        const now = new Date().toISOString();
-        const duplicateDrafts = localSnapshot.project.drafts.map((d) => {
-          const newDraftId = 'draft_' + Math.random().toString(36).substring(2, 10);
+        for (const d of localProject.drafts) {
+          const newDraftId =
+            'draft_dup_' +
+            crypto
+              .createHash('sha256')
+              .update(`${conflictId}:${d.id}`)
+              .digest('hex')
+              .slice(0, 12);
           idMap.set(d.id, newDraftId);
-          return {
-            ...d,
-            id: newDraftId,
-            createdAt: now,
-            modifiedAt: now,
-          };
-        });
+        }
+
+        const now = new Date().toISOString();
+        const duplicateDrafts = localProject.drafts.map((d) => ({
+          ...d,
+          id: idMap.get(d.id)!,
+          sourceDraftId: d.sourceDraftId ? idMap.get(d.sourceDraftId) ?? d.sourceDraftId : undefined,
+          createdAt: d.createdAt || now,
+          modifiedAt: d.modifiedAt || now,
+        }));
 
         const forkedProject: ScriptProject = {
-          ...localSnapshot.project,
+          ...localProject,
           id: duplicateId,
           title: duplicateTitle,
           drafts: duplicateDrafts,
-          activeDraftId: idMap.get(localSnapshot.project.activeDraftId) || duplicateDrafts[0]?.id || 'main',
+          activeDraftId: idMap.get(localProject.activeDraftId) || duplicateDrafts[0]?.id || 'main',
           revision: 1,
           lastSavedRevision: 1,
         };
 
-        // Save duplicate locally (this SHOULD enqueue upload for the new duplicate)
-        this.dbManager.saveProject(forkedProject, currentUserId);
-        this.dbManager.resolveConflict(conflictId, 'save_duplicate', currentUserId);
+        if (ctx) {
+          this.assertContextCurrent(ctx, 'resolveConflict:saveDuplicate:pre-apply', false);
+        }
+        const applyRes = this.dbManager.resolveConflictSaveDuplicateAtomic({
+          conflictId,
+          forkedProject,
+          remoteProject: skipOriginalUpdate ? null : remoteSnapshot!.project,
+          originalProjectId: conflict.projectId,
+          skipOriginalUpdate,
+          syncState: {
+            projectId: conflict.projectId,
+            ownerId: currentUserId,
+            cloudRevision: resolvedRemoteRevision,
+            baseRevision: resolvedRemoteRevision,
+            lastSyncedAt: new Date().toISOString(),
+            syncStatus: 'clean',
+            lastError: null,
+          },
+          expectedLocalEditVersion: capturedEditVersion,
+          expectedOwnerId: currentUserId,
+        });
+
+        if (!applyRes.applied) {
+          return {
+            success: false,
+            code: applyRes.reason,
+            error:
+              applyRes.reason === 'owner_mismatch'
+                ? 'Cannot apply duplicate conflict resolution: project ownership mismatch.'
+                : 'Cannot apply duplicate conflict resolution: local project was edited concurrently.',
+          };
+        }
 
         // If sync is enabled, enqueue upload for the new duplicate project
-        if (this.isEnabled()) {
+        if (this.isEnabled() && ctx) {
           this.scheduleDebouncedSync(1000);
         }
       }
@@ -3606,9 +4018,24 @@ export class AppwriteSyncManager {
       this.notifyStatus();
       return { success: true };
     } catch (err: any) {
+      const rawMsg = err?.message || String(err);
+      let friendly = rawMsg;
+      if (err instanceof StaleAuthContextError) {
+        friendly = `Your account session changed during conflict resolution (${rawMsg}).`;
+      } else if (err instanceof SyncTimeoutError) {
+        friendly = `Cloud request timed out while resolving conflict (${rawMsg}). Your local project and conflict record were preserved.`;
+      } else if (/network|fetch|ECONN|ETIMEDOUT/i.test(rawMsg)) {
+        friendly = `Network connection interrupted while resolving conflict (${rawMsg}). Your local project and conflict record were preserved.`;
+      } else if (/401|session|unauthori/i.test(rawMsg)) {
+        friendly = 'Your cloud session expired. Please sign in again and retry.';
+      } else if (/lease|fence/i.test(rawMsg)) {
+        friendly = `Cloud publication fence or lease expired (${rawMsg}). Please retry.`;
+      } else if (/chunk|checksum|integrity/i.test(rawMsg)) {
+        friendly = `Cloud snapshot verification failed (${rawMsg}). Your local work was preserved.`;
+      }
       return {
         success: false,
-        error: `Failed to resolve conflict: ${err.message || String(err)}`,
+        error: friendly,
       };
     }
   }

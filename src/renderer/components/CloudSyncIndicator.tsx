@@ -9,11 +9,12 @@ import { useCloudSync } from '../context/CloudSyncContext';
 import { useCloudAuth } from '../context/CloudAuthContext';
 
 export const CloudSyncIndicator: React.FC = () => {
-  const { authState, openAccountModal } = useCloudAuth();
+  const { authState, capabilities, openAccountModal } = useCloudAuth();
   const { status, conflicts, openConflictModal, openInitialSyncModal } = useCloudSync();
+  const supportsCloudSync = capabilities?.supportsCloudSync ?? capabilities?.providerId !== 'cloudflare';
 
-  // If user is not authenticated, render nothing or prompt to sign in
-  if (authState !== 'authenticated') {
+  // If user is not authenticated or provider does not support cloud sync, render nothing
+  if (authState !== 'authenticated' || !supportsCloudSync) {
     return null;
   }
 
@@ -52,7 +53,7 @@ export const CloudSyncIndicator: React.FC = () => {
           color: 'var(--text-accent)',
           fontSize: 'var(--text-xs)',
         }}
-        title="Synchronising with Appwrite Cloud..."
+        title="Synchronising with cloud..."
       >
         <Loader2 size={12} className="animate-spin" />
         <span>Syncing...</span>
@@ -72,7 +73,7 @@ export const CloudSyncIndicator: React.FC = () => {
           color: 'var(--text-disabled)',
           fontSize: 'var(--text-xs)',
         }}
-        title="Appwrite Cloud is offline. All changes are safely saved to local SQLite."
+        title="Cloud sync is offline. All changes are safely saved to local SQLite."
       >
         <CloudOff size={12} />
         <span>Sync Offline</span>

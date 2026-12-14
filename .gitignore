@@ -9,6 +9,7 @@ dist-electron/
 release/
 build/
 out/
+.wrangler/
 
 # Reference archives and large corpus/data dumps
 *.zip

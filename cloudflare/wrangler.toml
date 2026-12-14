@@ -1,0 +1,36 @@
+# Akhar Studio — Cloudflare Test Worker & D1 Configuration
+# Phase 2C: Hardened Test-Only Isolation (D1-Only, R2 Excluded)
+#
+# Production is NOT configured here. Even an accidental `wrangler deploy`
+# without `--env test` targets only `akhar-api-test` and `akhar-test-db`.
+
+name = "akhar-api-test"
+main = "src/index.ts"
+compatibility_date = "2026-12-10"
+workers_dev = true
+
+[vars]
+ENVIRONMENT = "test"
+SYNC_PROTOCOL_VERSION = "1"
+CHUNK_STORAGE_BACKEND = "d1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "akhar-test-db"
+database_id = "9f34d78a-4061-4ef0-8792-af83db697474"
+migrations_dir = "migrations"
+
+[env.test]
+name = "akhar-api-test"
+workers_dev = true
+
+[env.test.vars]
+ENVIRONMENT = "test"
+SYNC_PROTOCOL_VERSION = "1"
+CHUNK_STORAGE_BACKEND = "d1"
+
+[[env.test.d1_databases]]
+binding = "DB"
+database_name = "akhar-test-db"
+database_id = "9f34d78a-4061-4ef0-8792-af83db697474"
+migrations_dir = "migrations"

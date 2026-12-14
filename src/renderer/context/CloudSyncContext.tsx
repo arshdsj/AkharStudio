@@ -25,7 +25,10 @@ export interface CloudSyncContextValue {
     uploadLocalIds?: string[];
     downloadCloudIds?: string[];
   }) => Promise<{ uploaded: number; downloaded: number; errors: string[] }>;
-  resolveConflict: (conflictId: string, choice: ConflictResolutionChoice) => Promise<boolean>;
+  resolveConflict: (
+    conflictId: string,
+    choice: ConflictResolutionChoice
+  ) => Promise<{ success: boolean; queuedForUpload?: boolean; code?: string; error?: string }>;
   openInitialSyncModal: () => void;
   closeInitialSyncModal: () => void;
   openConflictModal: (conflict?: SyncConflict) => void;
@@ -53,7 +56,7 @@ const defaultCloudSyncContext: CloudSyncContextValue = {
   triggerSyncNow: async () => {},
   getInitialComparison: async () => null,
   performInitialSync: async () => ({ uploaded: 0, downloaded: 0, errors: [] }),
-  resolveConflict: async () => false,
+  resolveConflict: async () => ({ success: false, error: 'Cloud sync is not available.' }),
   openInitialSyncModal: () => {},
   closeInitialSyncModal: () => {},
   openConflictModal: () => {},
@@ -65,7 +68,8 @@ const CloudSyncContext = createContext<CloudSyncContextValue>(defaultCloudSyncCo
 export const useCloudSync = (): CloudSyncContextValue => useContext(CloudSyncContext);
 
 export const CloudSyncProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { authState } = useCloudAuth();
+  const { authState, capabilities } = useCloudAuth();
+  const supportsCloudSync = capabilities?.supportsCloudSync ?? capabilities?.providerId !== 'cloudflare';
   const [status, setStatus] = useState<CloudSyncStatusReport>(defaultStatus);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [activeConflict, setActiveConflict] = useState<SyncConflict | null>(null);
@@ -74,6 +78,11 @@ export const CloudSyncProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   // Refresh status and conflicts from main process
   const refreshStatus = useCallback(async () => {
+    if (!supportsCloudSync) {
+      setStatus(defaultStatus);
+      setConflicts([]);
+      return;
+    }
     if (!window.electronAPI?.syncGetStatus) return;
     try {
       const rep = await window.electronAPI.syncGetStatus();
@@ -83,7 +92,7 @@ export const CloudSyncProvider: React.FC<{ children: ReactNode }> = ({ children 
     } catch {
       // ignore
     }
-  }, []);
+  }, [supportsCloudSync]);
 
   // Listen to main process real-time status and conflict broadcasts
   useEffect(() => {
@@ -132,20 +141,20 @@ export const CloudSyncProvider: React.FC<{ children: ReactNode }> = ({ children 
   }, [authState, refreshStatus]);
 
   const toggleSync = async (enabled: boolean) => {
-    if (!window.electronAPI?.syncToggle) return;
+    if (!supportsCloudSync || !window.electronAPI?.syncToggle) return;
     const newStatus = await window.electronAPI.syncToggle(enabled);
     setStatus(newStatus);
     refreshStatus();
   };
 
   const triggerSyncNow = async () => {
-    if (!window.electronAPI?.syncTriggerNow) return;
+    if (!supportsCloudSync || !window.electronAPI?.syncTriggerNow) return;
     await window.electronAPI.syncTriggerNow();
     refreshStatus();
   };
 
   const getInitialComparison = async (): Promise<InitialSyncOverview | null> => {
-    if (!window.electronAPI?.syncGetInitialComparison) return null;
+    if (!supportsCloudSync || !window.electronAPI?.syncGetInitialComparison) return null;
     try {
       return await window.electronAPI.syncGetInitialComparison();
     } catch (err) {
@@ -158,6 +167,9 @@ export const CloudSyncProvider: React.FC<{ children: ReactNode }> = ({ children 
     uploadLocalIds?: string[];
     downloadCloudIds?: string[];
   }) => {
+    if (!supportsCloudSync) {
+      return { uploaded: 0, downloaded: 0, errors: ['Cloud synchronization is not supported by this provider.'] };
+    }
     if (!window.electronAPI?.syncPerformInitialSync) {
       return { uploaded: 0, downloaded: 0, errors: ['API unavailable'] };
     }
@@ -166,25 +178,46 @@ export const CloudSyncProvider: React.FC<{ children: ReactNode }> = ({ children 
     return result;
   };
 
-  const resolveConflict = async (conflictId: string, choice: ConflictResolutionChoice): Promise<boolean> => {
-    if (!window.electronAPI?.syncResolveConflict) return false;
-    const res = await window.electronAPI.syncResolveConflict(conflictId, choice);
-    if (res.success) {
-      setConflicts((prev) => prev.filter((c) => c.id !== conflictId));
-      if (activeConflict?.id === conflictId) {
-        setActiveConflict(null);
-        setIsConflictModalOpen(false);
-      }
-      refreshStatus();
-      return true;
+  const resolveConflict = async (
+    conflictId: string,
+    choice: ConflictResolutionChoice
+  ): Promise<{ success: boolean; queuedForUpload?: boolean; code?: string; error?: string }> => {
+    if (!supportsCloudSync || !window.electronAPI?.syncResolveConflict) {
+      return { success: false, error: 'Cloud synchronization is unavailable.' };
     }
-    return false;
+    try {
+      const res = await window.electronAPI.syncResolveConflict(conflictId, choice);
+      if (res.success) {
+        setConflicts((prev) => prev.filter((c) => c.id !== conflictId));
+        if (activeConflict?.id === conflictId) {
+          setActiveConflict(null);
+          setIsConflictModalOpen(false);
+        }
+        await refreshStatus();
+        return res;
+      }
+      await refreshStatus();
+      return {
+        success: false,
+        code: (res as any).code,
+        error: res.error || 'Failed to resolve conflict. Please try again.',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to resolve conflict due to an unexpected error.',
+      };
+    }
   };
 
-  const openInitialSyncModal = () => setIsInitialSyncModalOpen(true);
+  const openInitialSyncModal = () => {
+    if (!supportsCloudSync) return;
+    setIsInitialSyncModalOpen(true);
+  };
   const closeInitialSyncModal = () => setIsInitialSyncModalOpen(false);
 
   const openConflictModal = (conflict?: SyncConflict) => {
+    if (!supportsCloudSync) return;
     if (conflict) {
       setActiveConflict(conflict);
     } else if (conflicts.length > 0) {

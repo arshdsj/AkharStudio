@@ -9,51 +9,35 @@ import { Client, Account, Databases, TablesDB, ID } from 'node-appwrite';
 import path from 'path';
 import fs from 'fs';
 import { HumanChallenge } from './HumanVerificationService';
+import {
+  CloudAuthCapabilities,
+  CloudAuthResult,
+  CloudAuthState,
+  CloudLoginParams,
+  CloudOtpResult,
+  CloudPingResult,
+  CloudRegisterParams,
+  CloudSessionStatus,
+  CloudUser,
+  ICloudAuthProvider,
+  SyncAuthContextBase,
+} from './ICloudAuthProvider';
 
-export interface CloudUser {
-  id: string;
-  email: string;
-  name: string;
-  emailVerification: boolean;
-}
+export type {
+  CloudAuthCapabilities,
+  CloudAuthResult,
+  CloudAuthState,
+  CloudLoginParams,
+  CloudOtpResult,
+  CloudPingResult,
+  CloudRegisterParams,
+  CloudSessionStatus,
+  CloudUser,
+  ICloudAuthProvider,
+  SyncAuthContextBase,
+};
 
-export interface CloudPingResult {
-  success: boolean;
-  message?: string;
-  error?: string;
-  durationMs: number;
-}
-
-export type CloudAuthState =
-  | 'signed_out'
-  | 'restoring'
-  | 'authenticated'
-  | 'offline_unverified'
-  | 'auth_unverified'
-  | 'session_invalid';
-
-export interface CloudAuthResult {
-  success: boolean;
-  user?: CloudUser | null;
-  error?: string;
-  isOffline?: boolean;
-  isRestricted?: boolean;
-  state?: CloudAuthState;
-}
-
-export interface CloudSessionStatus {
-  isAuthenticated: boolean;
-  user: CloudUser | null;
-  lastVerifiedUserId?: string | null;
-  isEncryptionAvailable: boolean;
-  state: CloudAuthState;
-}
-
-export interface SyncAuthContext {
-  readonly authEpoch: number;
-  readonly userId: string;
-  readonly emailVerification: boolean;
-  readonly authState: CloudAuthState;
+export interface SyncAuthContext extends SyncAuthContextBase {
   readonly client: Client;
   readonly tables: TablesDB;
   readonly databases: Databases;
@@ -74,13 +58,8 @@ interface StoredSessionRecord {
   isLegacy: boolean;
 }
 
-export interface CloudOtpResult {
-  success: boolean;
-  message?: string;
-  error?: string;
-}
-
-export class AppwriteCloudManager {
+export class AppwriteCloudManager implements ICloudAuthProvider {
+  public readonly providerId = 'appwrite' as const;
   private endpoint: string;
   private projectId: string;
   private projectName: string;
@@ -137,6 +116,16 @@ export class AppwriteCloudManager {
 
   public getProjectName(): string {
     return this.projectName;
+  }
+
+  public getCapabilities(): CloudAuthCapabilities {
+    return {
+      providerId: this.providerId,
+      authMode: 'password',
+      supportsPasswordRecovery: true,
+      supportsHumanChallenge: true,
+      supportsCloudSync: true,
+    };
   }
 
   public getAuthState(): CloudAuthState {

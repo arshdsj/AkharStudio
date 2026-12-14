@@ -27,6 +27,15 @@ import {
   ConflictResolutionChoice,
 } from '../types/sync';
 import { AppSettings, SettingsHostContext } from '../types/settings';
+import type { AvatarDescriptor } from '../core/avatar/avatarDescriptor';
+import {
+  BackupChangeLocationResult,
+  BackupCreateResult,
+  BackupFrequency,
+  BackupRestorePreview,
+  BackupRestoreResult,
+  BackupStatusSnapshot,
+} from '../types/backup';
 
 export interface ExportResult {
   success?: boolean;
@@ -114,7 +123,7 @@ export interface ElectronAPI {
   cloudForgotPassword: (params: { email: string }) => Promise<{ success: boolean; error?: string }>;
   cloudRegister: (params: {
     email: string;
-    password: string;
+    password?: string;
     name?: string;
     humanToken?: string;
     hp?: string;
@@ -125,8 +134,23 @@ export interface ElectronAPI {
   cloudGetAccount: () => Promise<CloudUser | null>;
   cloudRestoreSession: () => Promise<CloudAuthResult>;
   cloudGetSessionStatus: () => Promise<CloudSessionStatus>;
-  cloudCreateEmailVerificationOTP: () => Promise<CloudOtpResult>;
-  cloudVerifyEmailOTP: (params: { userId?: string; otp: string }) => Promise<CloudAuthResult>;
+  cloudCreateEmailVerificationOTP: (params?: { email?: string }) => Promise<CloudOtpResult>;
+  cloudVerifyEmailOTP: (params: { userId?: string; email?: string; otp: string }) => Promise<CloudAuthResult>;
+  cloudGetCapabilities: () => Promise<{
+    providerId: 'appwrite' | 'cloudflare';
+    authMode: 'password' | 'passwordless_otp';
+    supportsPasswordRecovery: boolean;
+    supportsHumanChallenge: boolean;
+    supportsCloudSync: boolean;
+  }>;
+  cloudStartPasswordlessLogin: (params: { email: string }) => Promise<CloudOtpResult>;
+  cloudVerifyPasswordlessLogin: (params: {
+    email: string;
+    otp: string;
+    deviceId?: string;
+    deviceName?: string;
+  }) => Promise<CloudAuthResult>;
+  cloudLogoutAll: () => Promise<{ success: boolean; revokedCount?: number; error?: string }>;
 
   // Cloud Synchronisation (Phase 4 Single-User Sync)
   syncGetStatus: () => Promise<CloudSyncStatusReport>;
@@ -152,6 +176,23 @@ export interface ElectronAPI {
   saveAllSettings: (settings: AppSettings) => Promise<AppSettings>;
   getSettingsHostContext: () => Promise<SettingsHostContext>;
   revealDataFolder: () => Promise<boolean>;
+
+  // Account Avatar Descriptor
+  getAccountAvatar: () => Promise<AvatarDescriptor>;
+  saveAccountAvatar: (descriptor: AvatarDescriptor) => Promise<AvatarDescriptor>;
+
+  // Automatic Offline Backup & Recovery
+  getBackupStatus: () => Promise<BackupStatusSnapshot>;
+  setBackupFrequency: (frequency: BackupFrequency) => Promise<BackupStatusSnapshot>;
+  createBackupNow: () => Promise<BackupCreateResult>;
+  openBackupFolder: () => Promise<{ success: boolean; error?: string }>;
+  changeBackupLocation: () => Promise<BackupChangeLocationResult>;
+  chooseAndPreviewBackupRestore: () => Promise<{ canceled?: boolean; preview?: BackupRestorePreview; error?: string }>;
+  previewBackupFile: (filePath: string) => Promise<BackupRestorePreview>;
+  restoreBackupFile: (filePath: string, recoveryPassphrase?: string) => Promise<BackupRestoreResult>;
+  setBackupRecoveryPassphrase: (passphrase: string) => Promise<{ success: boolean; error?: string }>;
+  clearBackupRecoveryPassphrase: () => Promise<{ success: boolean; error?: string }>;
+  onBackupStatusChanged: (callback: (snapshot: BackupStatusSnapshot) => void) => () => void;
 }
 
 export type CloudAuthState =
@@ -295,8 +336,12 @@ const api: ElectronAPI = {
   cloudGetAccount: () => ipcRenderer.invoke('cloud:get-account'),
   cloudRestoreSession: () => ipcRenderer.invoke('cloud:restore-session'),
   cloudGetSessionStatus: () => ipcRenderer.invoke('cloud:get-session-status'),
-  cloudCreateEmailVerificationOTP: () => ipcRenderer.invoke('cloud:create-email-verification-otp'),
+  cloudCreateEmailVerificationOTP: (params) => ipcRenderer.invoke('cloud:create-email-verification-otp', params),
   cloudVerifyEmailOTP: (params) => ipcRenderer.invoke('cloud:verify-email-otp', params),
+  cloudGetCapabilities: () => ipcRenderer.invoke('cloud:get-capabilities'),
+  cloudStartPasswordlessLogin: (params) => ipcRenderer.invoke('cloud:start-passwordless-login', params),
+  cloudVerifyPasswordlessLogin: (params) => ipcRenderer.invoke('cloud:verify-passwordless-login', params),
+  cloudLogoutAll: () => ipcRenderer.invoke('cloud:logout-all'),
 
   // Cloud Synchronisation (Phase 4 Single-User Sync)
   syncGetStatus: () => ipcRenderer.invoke('sync:get-status'),
@@ -326,6 +371,29 @@ const api: ElectronAPI = {
   saveAllSettings: (settings) => ipcRenderer.invoke('settings:save-all', settings),
   getSettingsHostContext: () => ipcRenderer.invoke('settings:get-host-context'),
   revealDataFolder: () => ipcRenderer.invoke('settings:reveal-data-folder'),
+
+  // Account Avatar Descriptor
+  getAccountAvatar: () => ipcRenderer.invoke('account:get-avatar'),
+  saveAccountAvatar: (descriptor) => ipcRenderer.invoke('account:save-avatar', descriptor),
+
+  // Automatic Offline Backup & Recovery
+  getBackupStatus: () => ipcRenderer.invoke('backup:get-status'),
+  setBackupFrequency: (frequency) => ipcRenderer.invoke('backup:set-frequency', frequency),
+  createBackupNow: () => ipcRenderer.invoke('backup:create-now'),
+  openBackupFolder: () => ipcRenderer.invoke('backup:open-folder'),
+  changeBackupLocation: () => ipcRenderer.invoke('backup:change-location'),
+  chooseAndPreviewBackupRestore: () => ipcRenderer.invoke('backup:choose-and-preview-restore'),
+  previewBackupFile: (filePath) => ipcRenderer.invoke('backup:preview-file', filePath),
+  restoreBackupFile: (filePath, recoveryPassphrase) =>
+    ipcRenderer.invoke('backup:restore-file', { filePath, recoveryPassphrase }),
+  setBackupRecoveryPassphrase: (passphrase) =>
+    ipcRenderer.invoke('backup:set-recovery-passphrase', passphrase),
+  clearBackupRecoveryPassphrase: () => ipcRenderer.invoke('backup:clear-recovery-passphrase'),
+  onBackupStatusChanged: (callback) => {
+    const handler = (_event: any, snapshot: BackupStatusSnapshot) => callback(snapshot);
+    ipcRenderer.on('backup:status-changed', handler);
+    return () => ipcRenderer.removeListener('backup:status-changed', handler);
+  },
 };
 
 export type {

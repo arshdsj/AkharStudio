@@ -10,6 +10,11 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import {
+  AvatarDescriptor,
+  getDefaultAvatarDescriptor,
+  normalizeAvatarDescriptor,
+} from '../../core/avatar/avatarDescriptor';
+import {
   ScriptProject,
   ScriptDraft,
   RecentProject,
@@ -585,6 +590,32 @@ export class DatabaseManager {
     const normalized = normalizeAppSettings(nextSettings);
     this.setPreference('app_settings', JSON.stringify(normalized));
     this.setPreference('default_project_language', normalized.general.defaultLanguage);
+    return normalized;
+  }
+
+  private getAvatarPreferenceKey(accountId?: string | null): string {
+    const scope = typeof accountId === 'string' && accountId.trim() ? accountId.trim() : 'local';
+    return `account_avatar:${scope}`;
+  }
+
+  getAccountAvatar(accountId?: string | null): AvatarDescriptor {
+    const key = this.getAvatarPreferenceKey(accountId);
+    const raw = this.getPreference(key, '');
+    if (!raw) {
+      return getDefaultAvatarDescriptor(accountId);
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return normalizeAvatarDescriptor(parsed, accountId);
+    } catch {
+      return getDefaultAvatarDescriptor(accountId);
+    }
+  }
+
+  setAccountAvatar(descriptor: unknown, accountId?: string | null): AvatarDescriptor {
+    const key = this.getAvatarPreferenceKey(accountId);
+    const normalized = normalizeAvatarDescriptor(descriptor, accountId);
+    this.setPreference(key, JSON.stringify(normalized));
     return normalized;
   }
 
@@ -2539,6 +2570,12 @@ export class DatabaseManager {
 
       this.upsertProjectRows(params.project, params.ownerId);
 
+      // If restoring from a pre-deletion recovery conflict, clear any local tombstone/pending delete
+      this.db.prepare('DELETE FROM cloud_tombstones WHERE project_id = ?').run(params.project.id);
+      this.db
+        .prepare("DELETE FROM cloud_sync_queue WHERE project_id = ? AND operation = 'delete'")
+        .run(params.project.id);
+
       this.setSyncState({
         projectId: params.project.id,
         ownerId: canonicalOwner,
@@ -2571,9 +2608,575 @@ export class DatabaseManager {
     return tx();
   }
 
+  /**
+   * Atomically resolves a project conflict via keep_remote in a single SQLite transaction.
+   * Ensures conflict resolution state and project replacement commit together.
+   */
+  resolveConflictKeepRemoteAtomic(params: {
+    conflictId: string;
+    remoteProject: ScriptProject;
+    syncState: LocalSyncState;
+    expectedLocalEditVersion?: number;
+    expectedOwnerId?: string | null;
+  }): { applied: true; alreadyResolved?: boolean } | { applied: false; reason: 'stale_local_version' | 'owner_mismatch' } {
+    validateScriptProject(params.remoteProject);
+
+    const tx = this.db.transaction((): { applied: true; alreadyResolved?: boolean } | { applied: false; reason: 'stale_local_version' | 'owner_mismatch' } => {
+      const existingConflict = this.getConflict(params.conflictId);
+      if (existingConflict?.resolvedAt) {
+        return { applied: true, alreadyResolved: true };
+      }
+
+      const existingProject = this.db
+        .prepare('SELECT id, owner_id FROM projects WHERE id = ?')
+        .get(params.remoteProject.id) as { id: string; owner_id: string | null } | undefined;
+      const existingOwner = existingProject?.owner_id ?? null;
+      const incomingOwner = params.syncState.ownerId ?? params.expectedOwnerId ?? null;
+
+      if (params.expectedOwnerId !== undefined && incomingOwner !== params.expectedOwnerId) {
+        return { applied: false, reason: 'owner_mismatch' };
+      }
+      if (existingProject && existingOwner !== null && existingOwner !== incomingOwner) {
+        return { applied: false, reason: 'owner_mismatch' };
+      }
+
+      const currentSyncState = this.getSyncState(params.remoteProject.id);
+      const currentEditVersion = currentSyncState?.localEditVersion ?? 0;
+      if (
+        params.expectedLocalEditVersion !== undefined &&
+        currentEditVersion !== params.expectedLocalEditVersion
+      ) {
+        return { applied: false, reason: 'stale_local_version' };
+      }
+
+      const effectiveOwner = existingProject ? existingOwner : incomingOwner;
+      this.upsertProjectRows(params.remoteProject, effectiveOwner);
+
+      if (effectiveOwner !== null) {
+        this.db
+          .prepare("DELETE FROM cloud_sync_queue WHERE project_id = ? AND operation = 'upload' AND status IN ('pending', 'processing') AND owner_id = ?")
+          .run(params.remoteProject.id, effectiveOwner);
+      } else {
+        this.db
+          .prepare("DELETE FROM cloud_sync_queue WHERE project_id = ? AND operation = 'upload' AND status IN ('pending', 'processing') AND owner_id IS NULL")
+          .run(params.remoteProject.id);
+      }
+
+      this.setSyncState({
+        ...params.syncState,
+        ownerId: effectiveOwner,
+        localEditVersion: currentEditVersion,
+      });
+
+      const resolved = this.resolveConflict(params.conflictId, 'keep_remote', effectiveOwner);
+      if (!resolved) {
+        throw new Error(`Failed to mark conflict ${params.conflictId} resolved.`);
+      }
+
+      return { applied: true };
+    });
+
+    return tx();
+  }
+
+  /**
+   * Atomically resolves a project conflict via save_duplicate in a single SQLite transaction:
+   * 1. Creates the deterministic forked duplicate project (with assets) BEFORE overwriting original.
+   * 2. Overwrites the original project with the verified remote snapshot and marks it clean.
+   * 3. Marks the conflict resolved.
+   * Idempotent on retry when called with the same deterministic duplicate project ID.
+   */
+  resolveConflictSaveDuplicateAtomic(params: {
+    conflictId: string;
+    forkedProject: ScriptProject;
+    remoteProject?: ScriptProject | null;
+    originalProjectId?: string;
+    skipOriginalUpdate?: boolean;
+    syncState: LocalSyncState;
+    expectedLocalEditVersion?: number;
+    expectedOwnerId?: string | null;
+  }): { applied: true; alreadyResolved?: boolean; duplicateProjectId: string } | { applied: false; reason: 'stale_local_version' | 'owner_mismatch' } {
+    validateScriptProject(params.forkedProject);
+    if (!params.skipOriginalUpdate) {
+      if (!params.remoteProject) {
+        throw new Error('Remote project snapshot is required when updating the original project.');
+      }
+      validateScriptProject(params.remoteProject);
+    }
+
+    const targetOriginalId = params.remoteProject?.id ?? params.originalProjectId ?? params.syncState.projectId;
+
+    const tx = this.db.transaction((): { applied: true; alreadyResolved?: boolean; duplicateProjectId: string } | { applied: false; reason: 'stale_local_version' | 'owner_mismatch' } => {
+      const existingConflict = this.getConflict(params.conflictId);
+      if (existingConflict?.resolvedAt) {
+        return { applied: true, alreadyResolved: true, duplicateProjectId: params.forkedProject.id };
+      }
+
+      const existingProject = this.db
+        .prepare('SELECT id, owner_id FROM projects WHERE id = ?')
+        .get(targetOriginalId) as { id: string; owner_id: string | null } | undefined;
+      const existingOwner = existingProject?.owner_id ?? null;
+      const incomingOwner = params.syncState.ownerId ?? params.expectedOwnerId ?? null;
+
+      if (params.expectedOwnerId !== undefined && incomingOwner !== params.expectedOwnerId) {
+        return { applied: false, reason: 'owner_mismatch' };
+      }
+      if (existingProject && existingOwner !== null && existingOwner !== incomingOwner) {
+        return { applied: false, reason: 'owner_mismatch' };
+      }
+
+      const currentSyncState = this.getSyncState(targetOriginalId);
+      const currentEditVersion = currentSyncState?.localEditVersion ?? 0;
+      if (
+        params.expectedLocalEditVersion !== undefined &&
+        currentEditVersion !== params.expectedLocalEditVersion
+      ) {
+        return { applied: false, reason: 'stale_local_version' };
+      }
+
+      const effectiveOwner = existingProject ? existingOwner : incomingOwner;
+
+      // 1. Safely create duplicate project (idempotent check by deterministic ID)
+      const existingDup = this.db
+        .prepare('SELECT id FROM projects WHERE id = ?')
+        .get(params.forkedProject.id) as { id: string } | undefined;
+
+      if (!existingDup) {
+        this.upsertProjectRows(params.forkedProject, effectiveOwner);
+
+        // Copy project_assets from original project to duplicate project
+        const assets = this.db
+          .prepare('SELECT * FROM project_assets WHERE project_id = ?')
+          .all(targetOriginalId) as any[];
+        if (assets.length > 0) {
+          const insertAsset = this.db.prepare(`
+            INSERT OR IGNORE INTO project_assets (
+              id, project_id, asset_type, mime_type, filename, data, byte_size, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          const nowIso = new Date().toISOString();
+          for (const a of assets) {
+            const dupAssetId = `asset_dup_${crypto
+              .createHash('sha256')
+              .update(`${params.conflictId}:${a.id}`)
+              .digest('hex')
+              .slice(0, 16)}`;
+            insertAsset.run(
+              dupAssetId,
+              params.forkedProject.id,
+              a.asset_type,
+              a.mime_type,
+              a.filename,
+              a.data,
+              a.byte_size,
+              nowIso
+            );
+          }
+        }
+
+        if (this.isCloudSyncEnabled() && effectiveOwner !== null) {
+          this.markProjectPendingUpload(params.forkedProject.id, effectiveOwner);
+        }
+      }
+
+      // 2. Reconcile original project to cloud state
+      if (!params.skipOriginalUpdate && params.remoteProject) {
+        this.upsertProjectRows(params.remoteProject, effectiveOwner);
+        if (effectiveOwner !== null) {
+          this.db
+            .prepare("DELETE FROM cloud_sync_queue WHERE project_id = ? AND operation = 'upload' AND owner_id = ?")
+            .run(targetOriginalId, effectiveOwner);
+        } else {
+          this.db
+            .prepare("DELETE FROM cloud_sync_queue WHERE project_id = ? AND operation = 'upload' AND owner_id IS NULL")
+            .run(targetOriginalId);
+        }
+
+        this.setSyncState({
+          ...params.syncState,
+          ownerId: effectiveOwner,
+          localEditVersion: currentEditVersion,
+        });
+      } else if (params.skipOriginalUpdate) {
+        // Original project is deleted/tombstoned in cloud: remove stale local project & queue entries
+        // and ensure a synced tombstone exists so background sync never resurrects or re-conflicts on it.
+        this.db.prepare('DELETE FROM cloud_sync_queue WHERE project_id = ?').run(targetOriginalId);
+        this.db.prepare('DELETE FROM cloud_sync_state WHERE project_id = ?').run(targetOriginalId);
+        this.db.prepare('DELETE FROM projects WHERE id = ?').run(targetOriginalId);
+        const deviceId = this.getOrCreateDeviceId();
+        this.recordTombstone(
+          targetOriginalId,
+          deviceId,
+          params.syncState.cloudRevision || null,
+          effectiveOwner
+        );
+        this.markTombstoneSynced(targetOriginalId);
+      }
+
+      // 3. Mark conflict resolved
+      const resolved = this.resolveConflict(params.conflictId, 'save_duplicate', effectiveOwner);
+      if (!resolved) {
+        throw new Error(`Failed to mark conflict ${params.conflictId} resolved.`);
+      }
+
+      return { applied: true, duplicateProjectId: params.forkedProject.id };
+    });
+
+    return tx();
+  }
+
   deleteConflict(conflictId: string): boolean {
     const info = this.db.prepare('DELETE FROM cloud_conflicts WHERE id = ?').run(conflictId);
     return info.changes > 0;
+  }
+
+  // -------------------------------------------------------------
+  // Offline Backup & Transactional Recovery Helpers
+  // -------------------------------------------------------------
+
+  getDbPath(): string {
+    return this.dbPath;
+  }
+
+  getSchemaVersion(): number {
+    const row = this.db
+      .prepare('SELECT MAX(version) as maxVer FROM schema_migrations')
+      .get() as { maxVer: number | null } | undefined;
+    return row?.maxVer ?? 1;
+  }
+
+  getBackupSummaryCounts(): {
+    projects: number;
+    drafts: number;
+    assets: number;
+    customDictionaryEntries: number;
+  } {
+    const projects = (this.db.prepare('SELECT COUNT(*) as c FROM projects').get() as { c: number }).c;
+    const drafts = (this.db.prepare('SELECT COUNT(*) as c FROM drafts').get() as { c: number }).c;
+    const assets = (this.db.prepare('SELECT COUNT(*) as c FROM project_assets').get() as { c: number }).c;
+    const customDictionaryEntries = (
+      this.db.prepare('SELECT COUNT(*) as c FROM custom_dictionary').get() as { c: number }
+    ).c;
+    return { projects, drafts, assets, customDictionaryEntries };
+  }
+
+  /**
+   * Computes a lightweight fingerprint of all user-relevant database state
+   * (excluding transient backup scheduler metadata) so automatic scheduled backups
+   * can skip redundant snapshots when nothing has changed.
+   */
+  getBackupDataFingerprint(): string {
+    const projStats = this.db
+      .prepare(
+        "SELECT COUNT(*) as c, COALESCE(MAX(updated_at), '') as maxUpd, COALESCE(SUM(revision), 0) as sumRev FROM projects"
+      )
+      .get() as { c: number; maxUpd: string; sumRev: number };
+    const draftStats = this.db
+      .prepare("SELECT COUNT(*) as c, COALESCE(MAX(updated_at), '') as maxUpd FROM drafts")
+      .get() as { c: number; maxUpd: string };
+    const assetStats = this.db
+      .prepare('SELECT COUNT(*) as c, COALESCE(SUM(byte_size), 0) as sumBytes FROM project_assets')
+      .get() as { c: number; sumBytes: number };
+    const dictStats = this.db
+      .prepare('SELECT COUNT(*) as c, COALESCE(MAX(updated_at), 0) as maxUpd FROM custom_dictionary')
+      .get() as { c: number; maxUpd: number };
+    const syncQueueCount = (
+      this.db.prepare('SELECT COUNT(*) as c FROM cloud_sync_queue').get() as { c: number }
+    ).c;
+    const prefStats = this.db
+      .prepare(
+        "SELECT COUNT(*) as c, COALESCE(MAX(updated_at), '') as maxUpd FROM app_preferences WHERE key NOT LIKE 'backup_%' AND key != 'last_backup_at' AND key != 'last_session_clean_shutdown'"
+      )
+      .get() as { c: number; maxUpd: string };
+
+    return crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          projStats,
+          draftStats,
+          assetStats,
+          dictStats,
+          syncQueueCount,
+          prefStats,
+        })
+      )
+      .digest('hex');
+  }
+
+  /**
+   * Creates a transactionally consistent snapshot of the live SQLite database
+   * using SQLite's native Online Backup API without interrupting normal writes.
+   */
+  async backupToFile(destinationSqlitePath: string): Promise<void> {
+    await this.db.backup(destinationSqlitePath);
+  }
+
+  /**
+   * Transactionally replaces local user data from a pre-validated, schema-migrated SQLite file.
+   * Preserves local backup scheduler/destination preferences so destination config isn't lost.
+   * Rolls back completely if any error occurs during the transaction.
+   */
+  restoreFromVerifiedSqlite(verifiedSqlitePath: string): { restoredProjectCount: number } {
+    if (!fs.existsSync(verifiedSqlitePath)) {
+      throw new Error(`Verified SQLite snapshot not found: ${verifiedSqlitePath}`);
+    }
+
+    const nativeBinding = getMatchingNativeBinding();
+    const sourceDb = new Database(verifiedSqlitePath, {
+      readonly: true,
+      ...(nativeBinding ? { nativeBinding } : {}),
+    });
+
+    try {
+      const integrity = sourceDb.pragma('integrity_check', { simple: true });
+      if (integrity !== 'ok') {
+        throw new Error(`Backup SQLite integrity check failed: ${String(integrity)}`);
+      }
+
+      const tableRows = sourceDb
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all() as Array<{ name: string }>;
+      const tables = new Set(tableRows.map((r) => r.name));
+      if (!tables.has('projects') || !tables.has('drafts')) {
+        throw new Error('Backup database is missing required screenplay tables.');
+      }
+
+      const projects = sourceDb.prepare('SELECT * FROM projects').all() as any[];
+      const drafts = sourceDb.prepare('SELECT * FROM drafts').all() as any[];
+      const assets = tables.has('project_assets')
+        ? (sourceDb.prepare('SELECT * FROM project_assets').all() as any[])
+        : [];
+      const dictEntries = tables.has('custom_dictionary')
+        ? (sourceDb.prepare('SELECT * FROM custom_dictionary').all() as any[])
+        : [];
+      const recentFiles = tables.has('recent_external_files')
+        ? (sourceDb.prepare('SELECT * FROM recent_external_files').all() as any[])
+        : [];
+      const syncStates = tables.has('cloud_sync_state')
+        ? (sourceDb.prepare('SELECT * FROM cloud_sync_state').all() as any[])
+        : [];
+      const syncQueue = tables.has('cloud_sync_queue')
+        ? (sourceDb.prepare('SELECT * FROM cloud_sync_queue').all() as any[])
+        : [];
+      const tombstones = tables.has('cloud_tombstones')
+        ? (sourceDb.prepare('SELECT * FROM cloud_tombstones').all() as any[])
+        : [];
+      const conflicts = tables.has('cloud_conflicts')
+        ? (sourceDb.prepare('SELECT * FROM cloud_conflicts').all() as any[])
+        : [];
+      const preferences = tables.has('app_preferences')
+        ? (sourceDb
+            .prepare(
+              "SELECT * FROM app_preferences WHERE key NOT LIKE 'backup_%' AND key != 'last_backup_at' AND key != 'last_session_clean_shutdown' AND key != 'session_recovery_checkpoint'"
+            )
+            .all() as any[])
+        : [];
+
+      const restoreTx = this.db.transaction(() => {
+        this.db.exec(`
+          DELETE FROM cloud_sync_queue;
+          DELETE FROM cloud_sync_state;
+          DELETE FROM cloud_tombstones;
+          DELETE FROM cloud_conflicts;
+          DELETE FROM recent_external_files;
+          DELETE FROM custom_dictionary;
+          DELETE FROM project_assets;
+          DELETE FROM drafts;
+          DELETE FROM projects;
+          DELETE FROM app_preferences WHERE key NOT LIKE 'backup_%' AND key != 'last_backup_at' AND key != 'last_session_clean_shutdown' AND key != 'session_recovery_checkpoint';
+        `);
+
+        const insertProj = this.db.prepare(`
+          INSERT INTO projects (
+            id, title, schema_version, active_draft_id,
+            settings_json, metadata_json, revision,
+            created_at, updated_at, is_archived, owner_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const p of projects) {
+          insertProj.run(
+            p.id,
+            p.title,
+            p.schema_version ?? 1,
+            p.active_draft_id,
+            p.settings_json,
+            p.metadata_json,
+            p.revision ?? 1,
+            p.created_at,
+            p.updated_at,
+            p.is_archived ?? 0,
+            p.owner_id ?? null
+          );
+        }
+
+        const insertDraft = this.db.prepare(`
+          INSERT INTO drafts (
+            id, project_id, name, is_main, source_draft_id,
+            sort_order, blocks_json, word_count, page_count,
+            scene_count, character_count, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const d of drafts) {
+          insertDraft.run(
+            d.id,
+            d.project_id,
+            d.name,
+            d.is_main ?? 0,
+            d.source_draft_id ?? null,
+            d.sort_order ?? 0,
+            d.blocks_json,
+            d.word_count ?? 0,
+            d.page_count ?? 1,
+            d.scene_count ?? 0,
+            d.character_count ?? 0,
+            d.created_at,
+            d.updated_at
+          );
+        }
+
+        const insertAsset = this.db.prepare(`
+          INSERT INTO project_assets (
+            id, project_id, asset_type, mime_type, filename, data, byte_size, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const a of assets) {
+          insertAsset.run(
+            a.id,
+            a.project_id,
+            a.asset_type,
+            a.mime_type,
+            a.filename,
+            a.data,
+            a.byte_size,
+            a.created_at
+          );
+        }
+
+        const insertDict = this.db.prepare(`
+          INSERT INTO custom_dictionary (id, gurmukhi, aliases_json, language, notes, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const entry of dictEntries) {
+          insertDict.run(
+            entry.id,
+            entry.gurmukhi,
+            entry.aliases_json,
+            normalizeCustomDictLanguage(entry.language),
+            entry.notes ?? null,
+            entry.created_at,
+            entry.updated_at
+          );
+        }
+
+        const insertRecent = this.db.prepare(`
+          INSERT INTO recent_external_files (file_path, project_id, title, last_opened_at, owner_id)
+          VALUES (?, ?, ?, ?, ?)
+        `);
+        for (const r of recentFiles) {
+          insertRecent.run(r.file_path, r.project_id ?? null, r.title, r.last_opened_at, r.owner_id ?? null);
+        }
+
+        const insertSyncState = this.db.prepare(`
+          INSERT INTO cloud_sync_state (
+            project_id, cloud_revision, base_revision, last_synced_at, sync_status,
+            last_error, remote_revision, remote_updated_at, remote_checksum,
+            local_edit_version, owner_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const s of syncStates) {
+          insertSyncState.run(
+            s.project_id,
+            s.cloud_revision ?? 0,
+            s.base_revision ?? 0,
+            s.last_synced_at ?? null,
+            s.sync_status ?? 'clean',
+            s.last_error ?? null,
+            s.remote_revision ?? null,
+            s.remote_updated_at ?? null,
+            s.remote_checksum ?? null,
+            s.local_edit_version ?? 0,
+            s.owner_id ?? null
+          );
+        }
+
+        const insertSyncQueue = this.db.prepare(`
+          INSERT INTO cloud_sync_queue (
+            id, project_id, operation, status, retry_count, next_retry_at,
+            last_error, created_at, updated_at, edit_version, owner_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const q of syncQueue) {
+          insertSyncQueue.run(
+            q.id,
+            q.project_id,
+            q.operation,
+            q.status ?? 'pending',
+            q.retry_count ?? 0,
+            q.next_retry_at ?? null,
+            q.last_error ?? null,
+            q.created_at,
+            q.updated_at,
+            q.edit_version ?? 0,
+            q.owner_id ?? null
+          );
+        }
+
+        const insertTombstone = this.db.prepare(`
+          INSERT INTO cloud_tombstones (
+            project_id, deleted_at, deleted_by_device, synced_to_cloud,
+            base_revision, owner_id, sync_status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const t of tombstones) {
+          insertTombstone.run(
+            t.project_id,
+            t.deleted_at,
+            t.deleted_by_device,
+            t.synced_to_cloud ?? 0,
+            t.base_revision ?? null,
+            t.owner_id ?? null,
+            t.sync_status ?? 'pending'
+          );
+        }
+
+        const insertConflict = this.db.prepare(`
+          INSERT INTO cloud_conflicts (
+            id, project_id, local_revision, remote_revision,
+            local_snapshot_json, remote_snapshot_json, detected_at,
+            resolved_at, resolution, owner_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const c of conflicts) {
+          insertConflict.run(
+            c.id,
+            c.project_id,
+            c.local_revision,
+            c.remote_revision,
+            c.local_snapshot_json,
+            c.remote_snapshot_json,
+            c.detected_at,
+            c.resolved_at ?? null,
+            c.resolution ?? null,
+            c.owner_id ?? null
+          );
+        }
+
+        const insertPref = this.db.prepare(`
+          INSERT INTO app_preferences (key, value, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        `);
+        for (const pref of preferences) {
+          insertPref.run(pref.key, pref.value, pref.updated_at);
+        }
+      });
+
+      restoreTx();
+      return { restoredProjectCount: projects.length };
+    } finally {
+      sourceDb.close();
+    }
   }
 
   /**

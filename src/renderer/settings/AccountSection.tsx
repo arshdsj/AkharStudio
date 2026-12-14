@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
 import { useCloudAuth } from '../context/CloudAuthContext';
 import { useCloudSync } from '../context/CloudSyncContext';
+import { AccountAvatar } from '../components/AccountAvatar';
+import { AvatarPickerSection } from './AvatarPickerSection';
 
 export const AccountSection: React.FC = () => {
-  const { authState, user, openAccountModal, retryConnection, logout } = useCloudAuth();
+  const { authState, user, avatar, saveAvatar, capabilities, openAccountModal, retryConnection, logout } = useCloudAuth();
   const { status: syncStatus, triggerSyncNow } = useCloudSync();
   const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [syncDoneFlash, setSyncDoneFlash] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
 
+  const supportsCloudSync = capabilities?.supportsCloudSync ?? capabilities?.providerId !== 'cloudflare';
   const isSignedIn = authState === 'authenticated' && Boolean(user);
-  const initial = (user?.name || user?.email || 'A').charAt(0).toUpperCase();
 
   const handleSyncNow = async () => {
     if (isSyncingNow) return;
@@ -36,6 +38,8 @@ export const AccountSection: React.FC = () => {
 
   const syncSummary = !isSignedIn
     ? 'Sign in to enable cloud synchronisation across devices.'
+    : !supportsCloudSync
+    ? 'Cloud sync is not yet available for this account provider. Local screenplays remain saved on this device.'
     : isSyncingNow || syncStatus.isSyncing
     ? 'Syncing…'
     : syncStatus.isOffline
@@ -51,9 +55,13 @@ export const AccountSection: React.FC = () => {
       <section className="st-section" aria-labelledby="st-acc-identity">
         <div className="st-row" style={{ borderBottom: 'none', paddingTop: 0 }}>
           <div className="flex items-center gap-3.5">
-            <div className="st-avatar st-avatar--lg" aria-hidden="true">
-              {initial}
-            </div>
+            <AccountAvatar
+              descriptor={avatar}
+              accountId={user?.id ?? null}
+              size={52}
+              shape="circle"
+              decorative
+            />
             <div>
               <div id="st-acc-identity" className="st-row__title" style={{ fontSize: '15px' }}>
                 {isSignedIn
@@ -168,6 +176,12 @@ export const AccountSection: React.FC = () => {
         )}
       </section>
 
+      <AvatarPickerSection
+        savedAvatar={avatar}
+        accountId={user?.id ?? null}
+        onSaveAvatar={saveAvatar}
+      />
+
       <section className="st-section" aria-labelledby="st-acc-sync">
         <h3 id="st-acc-sync" className="st-section__label">
           Sync
@@ -175,11 +189,11 @@ export const AccountSection: React.FC = () => {
         <div className="st-row">
           <div>
             <div className="st-row__title">Cloud sync</div>
-            <div className="st-row__desc" style={{ color: isSignedIn && !syncStatus?.pendingCount ? '#34d399' : undefined }}>
+            <div className="st-row__desc" style={{ color: isSignedIn && supportsCloudSync && !syncStatus?.pendingCount ? '#34d399' : undefined }}>
               {syncSummary}
             </div>
           </div>
-          {isSignedIn && (
+          {isSignedIn && supportsCloudSync && (
             <button
               type="button"
               className="ds-btn"

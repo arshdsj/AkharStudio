@@ -21,3 +21,39 @@ AKHAR STUDIO — THIRD-PARTY SOFTWARE, FONTS & DICTIONARY LICENSES
 5. nspell (v2.1.5)
    Source: https://github.com/wooorm/nspell
    License: MIT License
+
+6. DiceBear Core (@dicebear/core v11.2.0)
+   Source: https://github.com/dicebear/dicebear
+   License: MIT License
+
+7. DiceBear Avatar Styles (@dicebear/styles v11.2.0) — Curated Styles:
+   - Adventurer (adventurer) by Lisa Wischofsky (https://www.instagram.com/lischi_art/)
+     Source: https://www.figma.com/community/file/1184595184137881796
+     License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+   - Avataaars (avataaars) by Pablo Stanley (https://twitter.com/pablostanley)
+     Source: https://avataaars.com/
+     License: Free for personal and commercial use (https://avataaars.com/)
+   - Bottts (bottts) by Pablo Stanley (https://twitter.com/pablostanley)
+     Source: https://bottts.com/
+     License: Free for personal and commercial use (https://bottts.com/)
+   - Croodles (croodles) by vijay verma (https://vjy.me/)
+     Source: https://www.figma.com/community/file/966199982810283152
+     License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+   - Lorelei (lorelei) by Lisa Wischofsky (https://www.instagram.com/lischi_art/)
+     Source: https://www.figma.com/community/file/1198749693280469639
+     License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+   - Avatar Illustration System / Micah (micah) by Micah Lanier (https://dribbble.com/micahlanier)
+     Source: https://www.figma.com/community/file/829741575478342595
+     License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+   - Notionists (notionists) by Zoish (https://bio.link/heyzoish)
+     Source: https://heyzoish.gumroad.com/l/notionists
+     License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+   - Open Peeps (open-peeps) by Pablo Stanley (https://twitter.com/pablostanley)
+     Source: https://www.openpeeps.com/
+     License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+   - Personas (personas) by Draftbit (https://draftbit.com/)
+     Source: https://personas.draftbit.com/
+     License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+   - Thumbs (thumbs) by DiceBear (https://www.dicebear.com)
+     Source: https://www.dicebear.com
+     License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)

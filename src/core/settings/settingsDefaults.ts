@@ -5,10 +5,12 @@
 
 import {
   AppSettings,
+  BackupSettings,
   GeneralSettings,
   SettingsCategory,
   WriterDetails,
 } from '../../types/settings';
+import { BackupFrequency } from '../../types/backup';
 import { TitleMetadata } from '../../types/screenplay';
 import { DEFAULT_PROJECT_LANGUAGE, normalizeProjectLanguage } from '../model/ProjectModel';
 
@@ -17,10 +19,24 @@ export const VALID_SETTINGS_CATEGORIES: SettingsCategory[] = [
   'general',
   'writer',
   'library',
+  'backup',
   'shortcuts',
   'diagnostics',
   'about',
 ];
+
+export const VALID_BACKUP_FREQUENCIES: BackupFrequency[] = [
+  'disabled',
+  'every_6_hours',
+  'every_12_hours',
+  'daily',
+  'every_3_days',
+  'weekly',
+];
+
+export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
+  frequency: 'daily',
+};
 
 export const DEFAULT_WRITER_DETAILS: WriterDetails = {
   autoFill: true,
@@ -68,6 +84,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     address: { ...DEFAULT_WRITER_DETAILS.address },
     titlePage: { ...DEFAULT_WRITER_DETAILS.titlePage },
   },
+  backup: { ...DEFAULT_BACKUP_SETTINGS },
   shortcuts: {
     overrides: {},
   },
@@ -86,6 +103,11 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
   const rawAddr = (rawWriter.address && typeof rawWriter.address === 'object' ? rawWriter.address : {}) as Record<string, any>;
   const rawTitlePage = (rawWriter.titlePage && typeof rawWriter.titlePage === 'object' ? rawWriter.titlePage : {}) as Record<string, any>;
   const rawShortcuts = (input.shortcuts && typeof input.shortcuts === 'object' ? input.shortcuts : {}) as Record<string, any>;
+  const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : {}) as Record<string, any>;
+
+  const backupFrequency: BackupFrequency = VALID_BACKUP_FREQUENCIES.includes(rawBackup.frequency)
+    ? (rawBackup.frequency as BackupFrequency)
+    : DEFAULT_BACKUP_SETTINGS.frequency;
 
   const theme = rawGen.theme === 'darker' || rawGen.theme === 'light' || rawGen.theme === 'dark'
     ? rawGen.theme
@@ -156,6 +178,9 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
     },
     shortcuts: {
       overrides,
+    },
+    backup: {
+      frequency: backupFrequency,
     },
     lastVisitedCategory,
   };

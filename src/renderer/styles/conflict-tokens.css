@@ -1,0 +1,18 @@
+/* conflict-tokens.css — tokens NEW to the Screenplay Conflict dialog. Additive; nothing existing is redefined.
+   Load after tokens.css + themes.css. Everything else uses the existing design tokens. */
+:root {
+  --cf-width: 560px;            /* fixed dialog width (was 580) */
+  --cf-pad: 24px;               /* side padding of header, body, footer */
+  --cf-label-w: 96px;           /* row-label column in the comparison */
+  --cf-row-h: 24px;             /* comparison row height */
+  --cf-opt-min: 0px;            /* resolution rows size to their text */
+  --cf-radio: 16px;             /* radio circle */
+  --cf-recommended: var(--green-800);   /* "Recommended" text colour (existing primitive) */
+  --cf-error-fill: color-mix(in srgb, var(--text-danger) 12%, transparent);
+  --cf-error-text: var(--text-danger);
+}
+:root[data-theme="light"] {
+  --cf-recommended: #125c2c;
+  --cf-error-fill: color-mix(in srgb, var(--text-danger) 8%, transparent);
+  --cf-error-text: color-mix(in srgb, var(--text-danger) 80%, #000);
+}

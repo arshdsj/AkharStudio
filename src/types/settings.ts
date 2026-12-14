@@ -4,12 +4,14 @@
 
 import { PaperSize, ProjectLanguage } from './screenplay';
 import { ThemeMode } from '../renderer/utils/theme';
+import { BackupFrequency } from './backup';
 
 export type SettingsCategory =
   | 'account'
   | 'general'
   | 'writer'
   | 'library'
+  | 'backup'
   | 'shortcuts'
   | 'diagnostics'
   | 'about';
@@ -63,9 +65,14 @@ export interface ShortcutOverrides {
   [commandId: string]: string | null;
 }
 
+export interface BackupSettings {
+  frequency: BackupFrequency;
+}
+
 export interface AppSettings {
   general: GeneralSettings;
   writer: WriterDetails;
+  backup: BackupSettings;
   shortcuts: {
     overrides: ShortcutOverrides;
   };

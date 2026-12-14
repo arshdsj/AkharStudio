@@ -9,10 +9,17 @@ import fs from 'fs';
 import { FileSystemManager } from '../core/storage/FileSystemManager';
 import { DatabaseManager } from './database/DatabaseManager';
 import { AppwriteCloudManager } from './cloud/AppwriteCloudManager';
+import { CloudflareAuthManager } from './cloud/CloudflareAuthManager';
+import { CloudflareSyncProvider } from './cloud/CloudflareSyncProvider';
+import { ICloudAuthProvider, resolveCloudAuthProviderKind } from './cloud/ICloudAuthProvider';
 import { AppwriteSyncManager } from './cloud/AppwriteSyncManager';
 import { isTrustedSenderFrame } from './security/ipcSecurity';
 import { ScriptProject, PaperSize, ScriptDraft, SessionRecoveryCheckpoint, ProjectLanguage } from '../types/screenplay';
 import { AppSettings } from '../types/settings';
+import type { AvatarDescriptor } from '../core/avatar/avatarDescriptor';
+import { BackupFrequency } from '../types/backup';
+import { VALID_BACKUP_FREQUENCIES } from '../core/settings/settingsDefaults';
+import { BackupService } from './backup/BackupService';
 import { CustomDictionaryEntry } from '../core/transliteration/customDictionary';
 import { getActiveDraft, isValidProjectLanguage } from '../core/model/ProjectModel';
 import { generateScreenplayHtml, generateCharacterSheetHtml } from '../core/export/pdfExporter';
@@ -61,9 +68,30 @@ const userDataPath = app.getPath('userData');
 const fsManager = new FileSystemManager(userDataPath);
 const dbManager = new DatabaseManager(path.join(userDataPath, 'database'));
 const cloudManager = new AppwriteCloudManager(userDataPath);
+const activeAuthProviderKind = resolveCloudAuthProviderKind({
+  isPackaged: app.isPackaged,
+  nodeEnv: process.env.NODE_ENV,
+  requestedProvider: process.env.AKHAR_CLOUD_PROVIDER_OVERRIDE ?? process.env.AKHAR_TEST_CLOUD_PROVIDER,
+});
+const authProvider: ICloudAuthProvider =
+  activeAuthProviderKind === 'cloudflare'
+    ? new CloudflareAuthManager(userDataPath, {
+        isPackaged: app.isPackaged,
+        nodeEnv: process.env.NODE_ENV,
+      })
+    : cloudManager;
 const syncManager = new AppwriteSyncManager({
   dbManager,
   cloudManager,
+  authProvider,
+  syncProvider:
+    activeAuthProviderKind === 'cloudflare'
+      ? new CloudflareSyncProvider({
+          authManager: authProvider as CloudflareAuthManager,
+          isPackaged: app.isPackaged,
+          nodeEnv: process.env.NODE_ENV,
+        })
+      : undefined,
   onStatusChange: (status) => {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
       mainWindow.webContents.send('sync:status-changed', status);
@@ -76,13 +104,25 @@ const syncManager = new AppwriteSyncManager({
   },
 });
 
+const backupService = new BackupService({
+  userDataPath,
+  dbManager,
+  appVersion: APP_VERSION,
+  getActiveAccountId: () => authProvider.getLocalActorId(),
+  onStatusChanged: (snapshot) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+      mainWindow.webContents.send('backup:status-changed', snapshot);
+    }
+  },
+});
+
 async function openFileAndSendToRenderer(filePath: string) {
   try {
-    const actorId = cloudManager.getLocalActorId();
+    const actorId = authProvider.getLocalActorId();
     const openedProject = await fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
     const project = dbManager.importProject(openedProject, actorId);
     dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
-    if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
       syncManager.scheduleDebouncedSync();
     }
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
@@ -446,8 +486,8 @@ function setupApplicationMenu() {
 // IPC Handlers
 ipcMain.handle('storage:new-project', async (event) => {
   assertTrustedSender(event);
-  const created = dbManager.createProject(undefined, cloudManager.getLocalActorId());
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  const created = dbManager.createProject(undefined, authProvider.getLocalActorId());
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   return created;
@@ -456,11 +496,11 @@ ipcMain.handle('storage:new-project', async (event) => {
 // Database-First Project Handlers
 ipcMain.handle('db:create-project', async (event, project?: ScriptProject) => {
   assertTrustedSender(event);
-  const actorId = cloudManager.getLocalActorId();
+  const actorId = authProvider.getLocalActorId();
   const created = project
     ? dbManager.importProject(project, actorId)
     : dbManager.createProject(undefined, actorId);
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   return created;
@@ -468,8 +508,8 @@ ipcMain.handle('db:create-project', async (event, project?: ScriptProject) => {
 
 ipcMain.handle('db:import-project', async (event, project: ScriptProject) => {
   assertTrustedSender(event);
-  const imported = dbManager.importProject(project, cloudManager.getLocalActorId());
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  const imported = dbManager.importProject(project, authProvider.getLocalActorId());
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   return imported;
@@ -477,8 +517,9 @@ ipcMain.handle('db:import-project', async (event, project: ScriptProject) => {
 
 ipcMain.handle('db:save-project', async (event, project: ScriptProject) => {
   assertTrustedSender(event);
-  dbManager.saveProject(project, cloudManager.getLocalActorId());
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  dbManager.saveProject(project, authProvider.getLocalActorId());
+  backupService.notifyUserEdit();
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   return true;
@@ -486,18 +527,18 @@ ipcMain.handle('db:save-project', async (event, project: ScriptProject) => {
 
 ipcMain.handle('db:get-project', async (event, id: string) => {
   assertTrustedSender(event);
-  return dbManager.getProject(id, cloudManager.getLocalActorId());
+  return dbManager.getProject(id, authProvider.getLocalActorId());
 });
 
 ipcMain.handle('db:list-projects', async (event) => {
   assertTrustedSender(event);
-  return dbManager.listProjects(cloudManager.getLocalActorId());
+  return dbManager.listProjects(authProvider.getLocalActorId());
 });
 
 ipcMain.handle('db:delete-project', async (event, id: string) => {
   assertTrustedSender(event);
-  dbManager.deleteProject(id, cloudManager.getLocalActorId());
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  dbManager.deleteProject(id, authProvider.getLocalActorId());
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync(500);
   }
   return true;
@@ -545,12 +586,12 @@ ipcMain.handle('storage:open-file-dialog', async (event) => {
   }
 
   const filePath = result.filePaths[0];
-  const actorId = cloudManager.getLocalActorId();
+  const actorId = authProvider.getLocalActorId();
   const openedProject = await fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
   // Database-First: Immediately import into internal SQLite database with collision safety
   const project = dbManager.importProject(openedProject, actorId);
   dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   return { filePath, project };
@@ -564,7 +605,7 @@ ipcMain.handle('storage:remove-recent-file', async (event, filePath: string) => 
 
 ipcMain.handle('storage:get-project-data', async (event, id: string, filePath?: string) => {
   assertTrustedSender(event);
-  const actorId = cloudManager.getLocalActorId();
+  const actorId = authProvider.getLocalActorId();
   if (!dbManager.canAccessProjectOrExternalFile(id, filePath, actorId)) {
     return null;
   }
@@ -577,8 +618,8 @@ ipcMain.handle('storage:get-project-data', async (event, id: string, filePath?: 
 ipcMain.handle('storage:delete-project', async (event, id: string, filePath?: string) => {
   assertTrustedSender(event);
   if (id) {
-    dbManager.deleteProject(id, cloudManager.getLocalActorId());
-    if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+    dbManager.deleteProject(id, authProvider.getLocalActorId());
+    if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
       syncManager.scheduleDebouncedSync(500);
     }
   }
@@ -590,12 +631,12 @@ ipcMain.handle('storage:delete-project', async (event, id: string, filePath?: st
 
 ipcMain.handle('storage:open-recent-file', async (event, filePath: string) => {
   assertTrustedSender(event);
-  const actorId = cloudManager.getLocalActorId();
+  const actorId = authProvider.getLocalActorId();
   const openedProject = await fsManager.openProject(filePath, dbManager.getDefaultProjectLanguage());
   // Database-First: Immediately import into internal SQLite database with collision safety
   const project = dbManager.importProject(openedProject, actorId);
   dbManager.recordExternalFile(filePath, project.title, project.id, actorId);
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   return { filePath, project };
@@ -604,9 +645,9 @@ ipcMain.handle('storage:open-recent-file', async (event, filePath: string) => {
 ipcMain.handle('storage:save-project', async (event, filePath: string, project: ScriptProject) => {
   assertTrustedSender(event);
   // Always update database as single source of truth
-  const actorId = cloudManager.getLocalActorId();
+  const actorId = authProvider.getLocalActorId();
   dbManager.saveProject(project, actorId);
-  if (syncManager.isEnabled() && cloudManager.getSyncAuthContext()) {
+  if (syncManager.isEnabled() && authProvider.getSyncAuthContext()) {
     syncManager.scheduleDebouncedSync();
   }
   if (filePath) {
@@ -637,12 +678,13 @@ ipcMain.handle('storage:save-project-dialog', async (event, defaultTitle: string
 
   const filePath = result.filePath;
   await fsManager.saveProjectAtomic(filePath, project);
-  dbManager.recordExternalFile(filePath, project.title, project.id, cloudManager.getLocalActorId());
+  dbManager.recordExternalFile(filePath, project.title, project.id, authProvider.getLocalActorId());
   return filePath;
 });
 
 ipcMain.handle('storage:autosave-snapshot', async (event, project: ScriptProject, filePath?: string) => {
   assertTrustedSender(event);
+  backupService.notifyUserEdit();
   await fsManager.saveRecoverySnapshot(project, filePath);
   return true;
 });
@@ -723,7 +765,7 @@ ipcMain.handle('app:confirm-quit', async (event) => {
 
 ipcMain.handle('storage:get-recent-projects', async (event) => {
   assertTrustedSender(event);
-  return dbManager.getRecentProjects(cloudManager.getLocalActorId());
+  return dbManager.getRecentProjects(authProvider.getLocalActorId());
 });
 
 // Custom Dictionary IPC Handlers (Phase 3 Persistence Hardening)
@@ -774,12 +816,14 @@ ipcMain.handle('settings:get-all', async (event): Promise<AppSettings> => {
 
 ipcMain.handle('settings:save-all', async (event, nextSettings: unknown): Promise<AppSettings> => {
   assertTrustedSender(event);
-  return dbManager.setAppSettings(nextSettings);
+  const saved = dbManager.setAppSettings(nextSettings);
+  backupService.reschedule();
+  return saved;
 });
 
 ipcMain.handle('settings:get-host-context', async (event) => {
   assertTrustedSender(event);
-  const projects = dbManager.listProjects(cloudManager.getLocalActorId());
+  const projects = dbManager.listProjects(authProvider.getLocalActorId());
   const lastBackupIso = dbManager.getPreference('last_backup_at', '');
   const platform: 'mac' | 'win' | 'linux' =
     process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux';
@@ -799,26 +843,43 @@ ipcMain.handle('settings:reveal-data-folder', async (event) => {
   return result === '';
 });
 
+// Account Avatar Descriptor IPC Handlers (account-scoped)
+ipcMain.handle('account:get-avatar', async (event): Promise<AvatarDescriptor> => {
+  assertTrustedSender(event);
+  return dbManager.getAccountAvatar(authProvider.getLocalActorId());
+});
+
+ipcMain.handle('account:save-avatar', async (event, descriptor: unknown): Promise<AvatarDescriptor> => {
+  assertTrustedSender(event);
+  return dbManager.setAccountAvatar(descriptor, authProvider.getLocalActorId());
+});
+
 // Phase 2 & 2.1: Main-Process Appwrite Cloud & Authentication Handlers (Hardened)
 ipcMain.handle('cloud:ping', async (event) => {
   assertTrustedSender(event);
-  return cloudManager.ping();
+  return authProvider.ping();
 });
 
 ipcMain.handle('cloud:human-challenge', async (event) => {
   assertTrustedSender(event);
-  return await cloudManager.createHumanChallenge();
+  if (!authProvider.createHumanChallenge) {
+    throw new Error('Human verification challenge is not supported by the active cloud provider.');
+  }
+  return await authProvider.createHumanChallenge();
 });
 
 ipcMain.handle('cloud:forgot-password', async (event, data) => {
   assertTrustedSender(event);
-  return await cloudManager.createPasswordRecovery(data?.email);
+  if (!authProvider.createPasswordRecovery) {
+    return { success: false, error: 'Password recovery is not supported by the active cloud provider.' };
+  }
+  return await authProvider.createPasswordRecovery(data?.email);
 });
 
 ipcMain.handle('cloud:register', async (event, data) => {
   assertTrustedSender(event);
-  const res = await cloudManager.register({ ...(data || {}), requireHumanVerification: true });
-  if (res.success && res.user?.emailVerification) {
+  const res = await authProvider.register({ ...(data || {}), requireHumanVerification: true });
+  if (res.success && res.user?.emailVerification && authProvider.getCapabilities().supportsCloudSync) {
     void syncManager.triggerStartupOrAuthSync();
   }
   return res;
@@ -826,29 +887,35 @@ ipcMain.handle('cloud:register', async (event, data) => {
 
 ipcMain.handle('cloud:login', async (event, data) => {
   assertTrustedSender(event);
-  const res = await cloudManager.login(data || {});
-  if (res.success && res.user?.emailVerification) {
+  const res = await authProvider.login(data || {});
+  if (res.success && res.user?.emailVerification && authProvider.getCapabilities().supportsCloudSync) {
     void syncManager.triggerStartupOrAuthSync();
   }
+  backupService.reschedule();
   return res;
 });
 
 ipcMain.handle('cloud:logout', async (event) => {
   assertTrustedSender(event);
-  const res = await cloudManager.logout();
+  const res = await authProvider.logout();
   syncManager.refreshStatus();
+  backupService.reschedule();
   return res;
 });
 
 ipcMain.handle('cloud:get-account', async (event) => {
   assertTrustedSender(event);
-  return cloudManager.getAccount();
+  return authProvider.getAccount();
 });
 
 ipcMain.handle('cloud:restore-session', async (event) => {
   assertTrustedSender(event);
-  const res = await cloudManager.restoreSession();
-  if (res.success && (res.user?.emailVerification || res.state === 'offline_unverified')) {
+  const res = await authProvider.restoreSession();
+  if (
+    res.success &&
+    (res.user?.emailVerification || res.state === 'offline_unverified') &&
+    authProvider.getCapabilities().supportsCloudSync
+  ) {
     void syncManager.triggerStartupOrAuthSync();
   }
   return res;
@@ -856,65 +923,143 @@ ipcMain.handle('cloud:restore-session', async (event) => {
 
 ipcMain.handle('cloud:get-session-status', async (event) => {
   assertTrustedSender(event);
-  return cloudManager.getSessionStatus();
+  return authProvider.getSessionStatus();
 });
 
-ipcMain.handle('cloud:create-email-verification-otp', async (event) => {
+ipcMain.handle('cloud:create-email-verification-otp', async (event, data?: { email?: string }) => {
   assertTrustedSender(event);
-  return cloudManager.createEmailVerificationOTP();
+  return authProvider.createEmailVerificationOTP(data?.email ? { email: data.email } : undefined);
 });
 
 ipcMain.handle('cloud:verify-email-otp', async (event, data) => {
   assertTrustedSender(event);
-  const res = await cloudManager.verifyEmailOTP(data || {});
-  if (res.success && res.user?.emailVerification) {
+  const res = await authProvider.verifyEmailOTP(data || {});
+  if (res.success && res.user?.emailVerification && authProvider.getCapabilities().supportsCloudSync) {
     void syncManager.triggerStartupOrAuthSync();
   }
+  return res;
+});
+
+ipcMain.handle('cloud:get-capabilities', async (event) => {
+  assertTrustedSender(event);
+  return authProvider.getCapabilities();
+});
+
+ipcMain.handle('cloud:start-passwordless-login', async (event, data) => {
+  assertTrustedSender(event);
+  if (!authProvider.startPasswordlessLogin) {
+    return { success: false, error: 'Passwordless login is not supported by the active cloud provider.' };
+  }
+  return authProvider.startPasswordlessLogin({ email: String(data?.email ?? '') });
+});
+
+ipcMain.handle('cloud:verify-passwordless-login', async (event, data) => {
+  assertTrustedSender(event);
+  if (!authProvider.verifyPasswordlessLogin) {
+    return { success: false, error: 'Passwordless login is not supported by the active cloud provider.' };
+  }
+  const res = await authProvider.verifyPasswordlessLogin({
+    email: String(data?.email ?? ''),
+    otp: String(data?.otp ?? ''),
+    deviceId: typeof data?.deviceId === 'string' ? data.deviceId : syncManager.getDeviceId(),
+    deviceName: typeof data?.deviceName === 'string' ? data.deviceName : undefined,
+  });
+  if (res.success && res.user?.emailVerification && authProvider.getCapabilities().supportsCloudSync) {
+    void syncManager.triggerStartupOrAuthSync();
+  }
+  backupService.reschedule();
+  return res;
+});
+
+ipcMain.handle('cloud:logout-all', async (event) => {
+  assertTrustedSender(event);
+  if (authProvider instanceof CloudflareAuthManager) {
+    const res = await authProvider.logoutAll();
+    syncManager.refreshStatus();
+    backupService.reschedule();
+    return res;
+  }
+  const res = await authProvider.logout();
+  syncManager.refreshStatus();
+  backupService.reschedule();
   return res;
 });
 
 // Phase 4: Main-Process Cloud Synchronisation Handlers (Guarded with assertTrustedSender)
 ipcMain.handle('sync:network-status-changed', async (event, isOnline: boolean) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return false;
+  }
   syncManager.handleConnectivityChange(Boolean(isOnline));
   return true;
 });
 
 ipcMain.handle('sync:get-status', async (event) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return {
+      ...syncManager.getStatusReport(),
+      isEnabled: false,
+      isSyncing: false,
+    };
+  }
   return syncManager.getStatusReport();
 });
 
 ipcMain.handle('sync:toggle', async (event, enabled: boolean) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return {
+      ...syncManager.getStatusReport(),
+      isEnabled: false,
+      isSyncing: false,
+      lastError: 'Cloud synchronization is not supported by the active authentication provider.',
+    };
+  }
   return syncManager.setEnabled(Boolean(enabled));
 });
 
 ipcMain.handle('sync:trigger-now', async (event) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return { processed: 0, errors: ['Cloud synchronization is not supported by the active authentication provider.'] };
+  }
   return syncManager.processSyncQueue();
 });
 
 ipcMain.handle('sync:get-initial-comparison', async (event) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return { items: [], cloudCount: 0, localCount: 0 };
+  }
   return syncManager.getInitialSyncComparison();
 });
 
 ipcMain.handle('sync:perform-initial-sync', async (event, options) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return { uploaded: 0, downloaded: 0, errors: ['Cloud synchronization is not supported by the active authentication provider.'] };
+  }
   return syncManager.performInitialSync(options || {});
 });
 
 ipcMain.handle('sync:get-conflicts', async (event, projectId?: string) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return [];
+  }
   return dbManager.getConflicts(
     typeof projectId === 'string' ? projectId : undefined,
-    cloudManager.getCurrentUser()?.id ?? null
+    authProvider.getCurrentUser()?.id ?? null
   );
 });
 
 ipcMain.handle('sync:resolve-conflict', async (event, data: { conflictId: string; choice: any }) => {
   assertTrustedSender(event);
+  if (!authProvider.getCapabilities().supportsCloudSync) {
+    return { success: false, error: 'Cloud synchronization is not supported by the active authentication provider.' };
+  }
   if (!data?.conflictId || !data?.choice) {
     return { success: false, error: 'Invalid conflict resolution arguments' };
   }
@@ -973,10 +1118,142 @@ ipcMain.handle('storage:import-database-backup-dialog', async (event) => {
   }
 
   try {
-    const importRes = await dbManager.importDatabaseBackup(result.filePaths[0], 'merge');
-    return { success: true, restoredProjectCount: importRes.restoredProjectCount };
+    const selectedPath = result.filePaths[0];
+    const restoreRes = await backupService.restoreBackup(selectedPath);
+    if (!restoreRes.success) {
+      return { success: false, error: restoreRes.error || 'Restore failed' };
+    }
+    return { success: true, restoredProjectCount: restoreRes.restoredProjectCount ?? 0 };
   } catch (err) {
     console.error('Database backup import failed:', err);
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+// Automatic Offline Backup & Recovery IPC Handlers (Strictly Main-Process)
+function validateSafeFilePathInput(rawPath: unknown): string {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new Error('Invalid file path.');
+  }
+  if (rawPath.includes('\0')) {
+    throw new Error('Invalid file path: null bytes are not allowed.');
+  }
+  const resolved = path.resolve(rawPath);
+  if (!path.isAbsolute(resolved)) {
+    throw new Error('File path must be absolute.');
+  }
+  return resolved;
+}
+
+ipcMain.handle('backup:get-status', async (event) => {
+  assertTrustedSender(event);
+  return backupService.getStatusSnapshot();
+});
+
+ipcMain.handle('backup:set-frequency', async (event, frequency: unknown) => {
+  assertTrustedSender(event);
+  if (typeof frequency !== 'string' || !VALID_BACKUP_FREQUENCIES.includes(frequency as BackupFrequency)) {
+    throw new Error('Invalid backup frequency.');
+  }
+  backupService.setFrequency(frequency as BackupFrequency);
+  return backupService.getStatusSnapshot();
+});
+
+ipcMain.handle('backup:create-now', async (event) => {
+  assertTrustedSender(event);
+  return backupService.createBackup({ manual: true });
+});
+
+ipcMain.handle('backup:open-folder', async (event) => {
+  assertTrustedSender(event);
+  const destDir = backupService.getConfiguredDestinationDir();
+  const check = await backupService.checkDestinationWritable(destDir);
+  if (!check.ok) {
+    return { success: false, error: check.error || 'Backup folder is unavailable.' };
+  }
+  const openErr = await shell.openPath(destDir);
+  return { success: openErr === '', error: openErr || undefined };
+});
+
+ipcMain.handle('backup:change-location', async (event) => {
+  assertTrustedSender(event);
+  if (!mainWindow) return { canceled: true, success: false };
+  const currentDir = backupService.getConfiguredDestinationDir();
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose Backup Folder',
+    defaultPath: fs.existsSync(currentDir) ? currentDir : userDataPath,
+    properties: ['openDirectory', 'createDirectory'],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true, success: false };
+  }
+
+  const selectedDir = validateSafeFilePathInput(result.filePaths[0]);
+  return backupService.changeDestination(selectedDir);
+});
+
+ipcMain.handle('backup:choose-and-preview-restore', async (event) => {
+  assertTrustedSender(event);
+  if (!mainWindow) return { canceled: true };
+  const currentDir = backupService.getConfiguredDestinationDir();
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Backup to Restore',
+    defaultPath: fs.existsSync(currentDir) ? currentDir : userDataPath,
+    filters: [
+      { name: 'Akhar Studio Backup (*.akharbackup, *.db)', extensions: ['akharbackup', 'db'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+    properties: ['openFile'],
+  });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return { canceled: true };
+  }
+
+  const selectedFile = validateSafeFilePathInput(result.filePaths[0]);
+  const preview = await backupService.previewBackup(selectedFile);
+  return { canceled: false, preview };
+});
+
+ipcMain.handle('backup:preview-file', async (event, rawFilePath: unknown) => {
+  assertTrustedSender(event);
+  const safePath = validateSafeFilePathInput(rawFilePath);
+  return backupService.previewBackup(safePath);
+});
+
+ipcMain.handle(
+  'backup:restore-file',
+  async (event, data: { filePath?: unknown; recoveryPassphrase?: unknown }) => {
+    assertTrustedSender(event);
+    const safePath = validateSafeFilePathInput(data?.filePath);
+    const passphrase =
+      typeof data?.recoveryPassphrase === 'string' && data.recoveryPassphrase.length > 0
+        ? data.recoveryPassphrase
+        : undefined;
+    return backupService.restoreBackup(safePath, { recoveryPassphrase: passphrase });
+  }
+);
+
+ipcMain.handle('backup:set-recovery-passphrase', async (event, rawPassphrase: unknown) => {
+  assertTrustedSender(event);
+  if (typeof rawPassphrase !== 'string' || rawPassphrase.length < 8) {
+    return { success: false, error: 'Recovery passphrase must be at least 8 characters long.' };
+  }
+  try {
+    backupService.setRecoveryPassphrase(rawPassphrase);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('backup:clear-recovery-passphrase', async (event) => {
+  assertTrustedSender(event);
+  try {
+    backupService.clearRecoveryPassphrase();
+    return { success: true };
+  } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
 });
@@ -1348,15 +1625,15 @@ ipcMain.handle('storage:import-bundle-dialog', async (event) => {
 app.whenReady().then(async () => {
   // Phase 2: Attempt to restore persistent session from Electron safeStorage on startup
   try {
-    const sessionResult = await cloudManager.restoreSession();
+    const sessionResult = await authProvider.restoreSession();
     if (sessionResult.user) {
       console.info(
-        `[AppwriteCloudManager] Active session restored for ${sessionResult.user.email} (${sessionResult.user.id})`
+        `[${activeAuthProviderKind}] Active session restored for ${sessionResult.user.email} (${sessionResult.user.id})`
       );
-      if (sessionResult.user.emailVerification) {
+      if (sessionResult.user.emailVerification && authProvider.getCapabilities().supportsCloudSync) {
         void syncManager.triggerStartupOrAuthSync();
       }
-    } else if (sessionResult.state === 'offline_unverified') {
+    } else if (sessionResult.state === 'offline_unverified' && authProvider.getCapabilities().supportsCloudSync) {
       void syncManager.triggerStartupOrAuthSync();
     }
   } catch (err) {
@@ -1376,6 +1653,9 @@ app.whenReady().then(async () => {
 
   // Mark current session as active/unclean so crash recovery detects unexpected termination
   dbManager.setCleanShutdown(false);
+
+  // Start automatic offline backup scheduler after session restore
+  backupService.start();
 
   createWindow();
 
@@ -1399,6 +1679,7 @@ app.on('before-quit', (e) => {
 });
 
 app.on('will-quit', () => {
+  backupService.dispose();
   syncManager.dispose();
   if (isQuitting) {
     dbManager.setCleanShutdown(true);

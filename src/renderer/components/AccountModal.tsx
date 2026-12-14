@@ -13,14 +13,15 @@ import {
   AlertCircle,
   Loader2,
   Mail,
-  Cloud,
   RefreshCw,
   LogOut,
   AlertTriangle,
 } from 'lucide-react';
 import { useCloudAuth } from '../context/CloudAuthContext';
+import { AccountAvatar } from './AccountAvatar';
 import { useCloudSync } from '../context/CloudSyncContext';
 import { useModalTransition } from '../hooks/useModalTransition';
+import { OtpCodeInput } from './OtpCodeInput';
 import iconPng from '../../../assets/icon.png';
 
 type LocalAuthView =
@@ -35,6 +36,7 @@ type LocalAuthView =
 type HumanCheckState = 'idle' | 'verifying' | 'verified' | 'error' | 'challenge';
 
 const MIN_PASSWORD_LENGTH = 8;
+const OTP_EXPIRY_MINUTES = 10;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const COMMON_PASSWORDS = new Set([
   'password',
@@ -108,6 +110,8 @@ export const AccountModal: React.FC = () => {
   const {
     authState,
     user,
+    avatar,
+    capabilities,
     isEncryptionAvailable,
     error,
     statusMessage,
@@ -118,16 +122,23 @@ export const AccountModal: React.FC = () => {
     closeAccountModal,
     setAccountModalView,
     login,
+    startPasswordlessLogin,
+    verifyPasswordlessLogin,
     register,
     verifyOTP,
     resendVerificationOTP,
     logout,
+    logoutAll,
     retryConnection,
     forgotPassword,
     getHumanChallenge,
     clearError,
     clearStatusMessage,
   } = useCloudAuth();
+
+  const isPasswordless = capabilities?.authMode === 'passwordless_otp';
+  const supportsPasswordRecovery = capabilities?.supportsPasswordRecovery ?? !isPasswordless;
+  const supportsCloudSync = capabilities?.supportsCloudSync ?? capabilities?.providerId !== 'cloudflare';
 
   const {
     status: syncStatus,
@@ -176,6 +187,10 @@ export const AccountModal: React.FC = () => {
   const [siCaps, setSiCaps] = useState(false);
   const [siErrors, setSiErrors] = useState<{ email?: string; password?: string }>({});
   const [siAlert, setSiAlert] = useState<string | null>(null);
+  const [siOtpSent, setSiOtpSent] = useState(false);
+  const [siOtpCode, setSiOtpCode] = useState('');
+  const [siOtpError, setSiOtpError] = useState<string | null>(null);
+  const [siOtpAlert, setSiOtpAlert] = useState<string | null>(null);
 
   const [suName, setSuName] = useState('');
   const [suEmail, setSuEmail] = useState('');
@@ -196,7 +211,6 @@ export const AccountModal: React.FC = () => {
   const [vfCode, setVfCode] = useState('');
   const [vfError, setVfError] = useState<string | null>(null);
   const [vfAlert, setVfAlert] = useState<string | null>(null);
-  const [localResendLeft, setLocalResendLeft] = useState(30);
 
   const [fgEmail, setFgEmail] = useState('');
   const [fgError, setFgError] = useState<string | null>(null);
@@ -206,6 +220,7 @@ export const AccountModal: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isLoggingOutAll, setIsLoggingOutAll] = useState(false);
 
   // Human check state
   const [humanState, setHumanState] = useState<HumanCheckState>('idle');
@@ -229,6 +244,10 @@ export const AccountModal: React.FC = () => {
       setVfError(null);
       setVfAlert(null);
       setSiAlert(null);
+      setSiOtpSent(false);
+      setSiOtpCode('');
+      setSiOtpError(null);
+      setSiOtpAlert(null);
       setSuAlert(null);
       setFgAlert(null);
       setIsSubmitting(false);
@@ -250,17 +269,7 @@ export const AccountModal: React.FC = () => {
       if (target) target.focus();
     }, 20);
     return () => clearTimeout(t);
-  }, [isAccountModalOpen, mounted, localView]);
-
-  // Local resend countdown when verify view opens
-  useEffect(() => {
-    if (localView !== 'verify' || !isAccountModalOpen) return;
-    setLocalResendLeft(resendCooldown > 0 ? resendCooldown : 30);
-    const id = setInterval(() => {
-      setLocalResendLeft((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [localView, isAccountModalOpen, resendCooldown]);
+  }, [isAccountModalOpen, mounted, localView, siOtpSent]);
 
   // Keyboard handling: Escape + Tab focus trap
   useEffect(() => {
@@ -393,6 +402,10 @@ export const AccountModal: React.FC = () => {
     clearError();
     clearStatusMessage();
     setSiAlert(null);
+    setSiOtpSent(false);
+    setSiOtpCode('');
+    setSiOtpError(null);
+    setSiOtpAlert(null);
     setSuAlert(null);
     setFgAlert(null);
     setVfAlert(null);
@@ -442,7 +455,7 @@ export const AccountModal: React.FC = () => {
 
   const validateSignIn = () => {
     const emailErr = validateEmail(siEmail);
-    const pwErr = siPassword ? '' : 'Enter your password.';
+    const pwErr = isPasswordless ? '' : siPassword ? '' : 'Enter your password.';
     setSiErrors({ email: emailErr || undefined, password: pwErr || undefined });
     if (emailErr) {
       document.getElementById('si-email')?.focus();
@@ -456,6 +469,15 @@ export const AccountModal: React.FC = () => {
   };
 
   const validateSignUp = () => {
+    if (isPasswordless) {
+      const emailErr = validateEmail(suEmail);
+      setSuErrors({ email: emailErr || undefined });
+      if (emailErr) {
+        document.getElementById('su-email')?.focus();
+        return false;
+      }
+      return true;
+    }
     const nameErr = suName.trim() ? '' : 'Enter your name.';
     const emailErr = validateEmail(suEmail);
     let pwErr = '';
@@ -509,6 +531,19 @@ export const AccountModal: React.FC = () => {
 
     setIsSubmitting(true);
     try {
+      if (isPasswordless) {
+        const res = await startPasswordlessLogin(siEmail.trim());
+        if (res.success) {
+          setSiOtpCode('');
+          setSiOtpError(null);
+          setSiOtpAlert(null);
+          setSiOtpSent(true);
+        } else {
+          setSiAlert(res.error || 'Can’t reach Akhar Studio. Check your connection and try again.');
+        }
+        return;
+      }
+
       const res = await login({ email: siEmail.trim(), password: siPassword });
       if (res.success) {
         closeAccountModal();
@@ -523,6 +558,66 @@ export const AccountModal: React.FC = () => {
         }
         setSiPassword('');
         document.getElementById('si-pw')?.focus();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handlePasswordlessLoginVerify = async (eOrCode?: React.FormEvent | string) => {
+    if (eOrCode && typeof eOrCode !== 'string') {
+      eOrCode.preventDefault();
+    }
+    if (isSubmitting) return;
+    const candidate = typeof eOrCode === 'string' ? eOrCode : siOtpCode;
+    const clean = candidate.replace(/\s/g, '');
+    setSiOtpError(null);
+    setSiOtpAlert(null);
+
+    if (!/^\d{6}$/.test(clean)) {
+      setSiOtpError('Enter the 6-digit code from your email.');
+      document.getElementById('si-otp')?.focus();
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await verifyPasswordlessLogin({ email: siEmail.trim(), otp: clean });
+      if (res.success) {
+        setSiOtpSent(false);
+        setSiOtpCode('');
+        closeAccountModal();
+      } else {
+        const msg = (res.error || '').toLowerCase();
+        if (msg.includes('expired')) {
+          setSiOtpError('That code has expired. Request a new one.');
+        } else if (msg.includes('unreachable') || msg.includes('network') || msg.includes('connection')) {
+          setSiOtpError('Can’t reach Akhar Studio. Check your connection and try again.');
+        } else if (msg.includes('rate') || msg.includes('too many')) {
+          setSiOtpError('Too many attempts. Wait a moment before trying again.');
+        } else {
+          setSiOtpError('That code isn’t right or has expired. Check it or request a new one.');
+        }
+        document.getElementById('si-otp')?.focus();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handlePasswordlessLoginResend = async () => {
+    if (isSubmitting || resendCooldown > 0) return;
+    setSiOtpError(null);
+    setSiOtpAlert(null);
+    setIsSubmitting(true);
+    try {
+      const res = await startPasswordlessLogin(siEmail.trim());
+      if (res.success) {
+        setSiOtpAlert('New sign-in code sent if this account is eligible.');
+        setSiOtpCode('');
+        document.getElementById('si-otp')?.focus();
+      } else if (res.error) {
+        setSiOtpError(res.error);
       }
     } finally {
       setIsSubmitting(false);
@@ -557,9 +652,9 @@ export const AccountModal: React.FC = () => {
 
       const elapsedMs = Date.now() - signupOpenedAtRef.current;
       const res = await register({
-        name: suName.trim(),
+        name: suName.trim() || undefined,
         email: suEmail.trim(),
-        password: suPassword,
+        password: isPasswordless ? undefined : suPassword,
         humanToken: humanTokenRef.current,
         hp: suHoneypot,
         elapsedMs,
@@ -592,11 +687,14 @@ export const AccountModal: React.FC = () => {
     }
   };
 
-  const handleVerifySubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const handleVerifySubmit = async (eOrCode?: React.FormEvent | string) => {
+    if (eOrCode && typeof eOrCode !== 'string') {
+      eOrCode.preventDefault();
+    }
     if (isSubmitting) return;
     setVfError(null);
-    const clean = vfCode.replace(/\s/g, '');
+    const candidate = typeof eOrCode === 'string' ? eOrCode : vfCode;
+    const clean = candidate.replace(/\s/g, '');
     if (!/^\d{6}$/.test(clean)) {
       setVfError('Enter the 6-digit code from your email.');
       document.getElementById('vf-code')?.focus();
@@ -605,7 +703,8 @@ export const AccountModal: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      const res = await verifyOTP(clean);
+      const targetEmail = (pendingEmail || unverifiedEmail || suEmail || user?.email || '').trim() || undefined;
+      const res = await verifyOTP(clean, targetEmail);
       if (res.success) {
         setLocalView('done');
       } else {
@@ -614,10 +713,12 @@ export const AccountModal: React.FC = () => {
           setVfError('That code has expired. Request a new one.');
         } else if (msg.includes('unreachable') || msg.includes('network')) {
           setVfError('Can’t reach Akhar Studio. Try again.');
+        } else if (msg.includes('rate') || msg.includes('too many')) {
+          setVfError('Too many attempts. Wait a moment before trying again.');
         } else {
           setVfError('That code isn’t right. Check it and try again.');
         }
-        (document.getElementById('vf-code') as HTMLInputElement | null)?.select();
+        document.getElementById('vf-code')?.focus();
       }
     } finally {
       setIsSubmitting(false);
@@ -625,14 +726,22 @@ export const AccountModal: React.FC = () => {
   };
 
   const handleResend = async () => {
-    const res = await resendVerificationOTP();
-    if (res.success) {
-      setLocalResendLeft(30);
-      setVfAlert('New code sent.');
-      setVfCode('');
-      document.getElementById('vf-code')?.focus();
-    } else if (res.error) {
-      setVfError(res.error);
+    if (isSubmitting || resendCooldown > 0) return;
+    setVfError(null);
+    setVfAlert(null);
+    setIsSubmitting(true);
+    try {
+      const targetEmail = (pendingEmail || unverifiedEmail || suEmail || user?.email || '').trim() || undefined;
+      const res = await resendVerificationOTP(targetEmail);
+      if (res.success) {
+        setVfAlert('New code sent.');
+        setVfCode('');
+        document.getElementById('vf-code')?.focus();
+      } else if (res.error) {
+        setVfError(res.error);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -714,159 +823,271 @@ export const AccountModal: React.FC = () => {
           {/* ============ SIGN IN ============ */}
           {localView === 'signin' && (
             <section className="au__view" data-view="signin">
-              <header className="au__head">
-                <div className="au-mark" aria-hidden="true" style={{ background: 'transparent', boxShadow: 'none' }}>
-                  <img
-                    src={iconPng}
-                    alt="Akhar Studio"
-                    className="w-9 h-9 object-contain pointer-events-none select-none"
-                    style={{ borderRadius: '8px' }}
-                  />
-                </div>
-                <h2 className="au__title" id="au-t-signin">
-                  Sign in to Akhar Studio
-                </h2>
-                <p className="au__sub">
-                  Your scripts stay on this device. Signing in adds cloud sync.
-                </p>
-              </header>
-
-              <form className="au__form" onSubmit={handleSignInSubmit} noValidate>
-                {(siAlert || error) && (
-                  <div className="au-alert" role="alert">
-                    <AlertCircle size={16} strokeWidth={1.5} />
-                    <span>{siAlert || error}</span>
-                  </div>
-                )}
-
-                <div className="au-field">
-                  <label className="au-label" htmlFor="si-email">
-                    Email
-                  </label>
-                  <input
-                    className="ds-input ds-input--lg"
-                    id="si-email"
-                    name="email"
-                    type="email"
-                    inputMode="email"
-                    autoComplete="username"
-                    placeholder="name@example.com"
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    value={siEmail}
-                    aria-invalid={siErrors.email ? 'true' : undefined}
-                    aria-describedby={siErrors.email ? 'si-email-e' : undefined}
-                    data-autofocus
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSiEmail(val);
-                      if (siErrors.email) {
-                        setSiErrors((prev) => ({
-                          ...prev,
-                          email: validateEmail(val) || undefined,
-                        }));
-                      }
-                    }}
-                    onBlur={() => {
-                      if (siEmail) {
-                        setSiErrors((prev) => ({
-                          ...prev,
-                          email: validateEmail(siEmail) || undefined,
-                        }));
-                      }
-                    }}
-                  />
-                  {siErrors.email && (
-                    <p className="au-error" id="si-email-e">
-                      <AlertCircle size={14} strokeWidth={1.5} />
-                      <span>{siErrors.email}</span>
-                    </p>
-                  )}
-                </div>
-
-                <div className="au-field">
-                  <div className="au-field__top">
-                    <label className="au-label" htmlFor="si-pw">
-                      Password
-                    </label>
-                    <button
-                      type="button"
-                      className="au-link au-link--sm"
-                      onClick={() => navigateView('forgot')}
+              {isPasswordless && siOtpSent ? (
+                <>
+                  <header className="au__head">
+                    <div
+                      className="au-mark"
+                      aria-hidden="true"
+                      style={{ background: 'var(--surface-control)', boxShadow: 'none' }}
                     >
-                      Forgot password?
-                    </button>
-                  </div>
-                  <div className="au-ctl">
-                    <input
-                      className="ds-input ds-input--lg"
-                      id="si-pw"
-                      name="password"
-                      type={siReveal ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      placeholder="Your password"
-                      value={siPassword}
-                      aria-invalid={siErrors.password ? 'true' : undefined}
-                      aria-describedby={siErrors.password ? 'si-pw-e' : undefined}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSiPassword(val);
-                        if (siErrors.password) {
-                          setSiErrors((prev) => ({
-                            ...prev,
-                            password: val ? undefined : 'Enter your password.',
-                          }));
-                        }
-                      }}
-                      onKeyDown={(e) => setSiCaps(e.getModifierState?.('CapsLock') || false)}
-                      onKeyUp={(e) => setSiCaps(e.getModifierState?.('CapsLock') || false)}
-                      onBlur={() => {
-                        setSiCaps(false);
-                        if (siPassword) {
-                          setSiErrors((prev) => ({ ...prev, password: undefined }));
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="ds-icon-btn au-reveal"
-                      aria-label={siReveal ? 'Hide password' : 'Show password'}
-                      aria-pressed={siReveal}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setSiReveal((r) => !r);
-                        document.getElementById('si-pw')?.focus();
-                      }}
-                    >
-                      {siReveal ? <EyeOff size={16} strokeWidth={1.5} /> : <Eye size={16} strokeWidth={1.5} />}
-                    </button>
-                  </div>
-                  {siCaps && (
-                    <p className="au-hint au-caps">
-                      <AlertCircle size={14} strokeWidth={1.5} />
-                      <span>Caps Lock is on</span>
+                      <Mail size={18} strokeWidth={1.5} style={{ color: 'var(--text-primary)' }} />
+                    </div>
+                    <h2 className="au__title" id="au-t-signin">
+                      Enter sign-in code
+                    </h2>
+                    <p className="au__sub">
+                      If an eligible account exists for <b>{siEmail.trim()}</b>, we sent a 6-digit code. Expires in{' '}
+                      {OTP_EXPIRY_MINUTES} minutes.
                     </p>
-                  )}
-                  {siErrors.password && (
-                    <p className="au-error" id="si-pw-e">
-                      <AlertCircle size={14} strokeWidth={1.5} />
-                      <span>{siErrors.password}</span>
-                    </p>
-                  )}
-                </div>
+                  </header>
 
-                <button
-                  className="ds-btn ds-btn--primary ds-btn--lg au-submit"
-                  type="submit"
-                  aria-busy={isSubmitting}
-                  aria-disabled={isSubmitting}
-                >
-                  <Loader2 className="ic-spin" size={14} strokeWidth={1.75} />
-                  <span className="au-submit__label">
-                    {isSubmitting ? 'Signing in…' : 'Sign in'}
-                  </span>
-                </button>
-              </form>
+                  <form className="au__form" onSubmit={handlePasswordlessLoginVerify} noValidate>
+                    {siOtpAlert && (
+                      <div className="au-alert au-alert--ok" role="status">
+                        <CheckCircle2 size={16} strokeWidth={1.5} />
+                        <span>{siOtpAlert}</span>
+                      </div>
+                    )}
+
+                    <div className="au-field">
+                      <label className="au-label" id="si-otp-label" htmlFor="si-otp">
+                        Sign-in code
+                      </label>
+                      <OtpCodeInput
+                        idPrefix="si-otp"
+                        labelId="si-otp-label"
+                        value={siOtpCode}
+                        disabled={isSubmitting}
+                        invalid={Boolean(siOtpError)}
+                        describedBy={siOtpError ? 'si-otp-e' : undefined}
+                        onChange={(clean) => {
+                          setSiOtpCode(clean);
+                          if (siOtpError) setSiOtpError(null);
+                        }}
+                        onComplete={(full) => {
+                          void handlePasswordlessLoginVerify(full);
+                        }}
+                      />
+                      {siOtpError && (
+                        <p className="au-error" id="si-otp-e" role="alert">
+                          <AlertCircle size={14} strokeWidth={1.5} />
+                          <span>{siOtpError}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      className="ds-btn ds-btn--primary ds-btn--lg au-submit"
+                      type="submit"
+                      aria-busy={isSubmitting}
+                      disabled={isSubmitting}
+                    >
+                      <Loader2 className="ic-spin" size={14} strokeWidth={1.75} />
+                      <span className="au-submit__label">
+                        {isSubmitting ? 'Verifying…' : 'Verify & sign in'}
+                      </span>
+                    </button>
+
+                    <div className="au-resend">
+                      <span>Didn’t get it?</span>
+                      <button
+                        type="button"
+                        className="au-link"
+                        disabled={resendCooldown > 0 || isSubmitting}
+                        onClick={handlePasswordlessLoginResend}
+                      >
+                        {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'center' }}>
+                      <button
+                        type="button"
+                        className="au-link"
+                        style={{ fontSize: 'var(--text-sm)' }}
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          setSiOtpSent(false);
+                          setSiOtpCode('');
+                          setSiOtpError(null);
+                          setSiOtpAlert(null);
+                        }}
+                      >
+                        Use a different email
+                      </button>
+                    </div>
+                  </form>
+                </>
+              ) : (
+                <>
+                  <header className="au__head">
+                    <div className="au-mark" aria-hidden="true" style={{ background: 'transparent', boxShadow: 'none' }}>
+                      <img
+                        src={iconPng}
+                        alt="Akhar Studio"
+                        className="w-9 h-9 object-contain pointer-events-none select-none"
+                        style={{ borderRadius: '8px' }}
+                      />
+                    </div>
+                    <h2 className="au__title" id="au-t-signin">
+                      Sign in to Akhar Studio
+                    </h2>
+                    <p className="au__sub">
+                      {isPasswordless
+                        ? 'Your scripts stay on this device. Enter your email for a 6-digit sign-in code.'
+                        : 'Your scripts stay on this device. Signing in adds cloud sync.'}
+                    </p>
+                  </header>
+
+                  <form className="au__form" onSubmit={handleSignInSubmit} noValidate>
+                    {(siAlert || error) && (
+                      <div className="au-alert" role="alert">
+                        <AlertCircle size={16} strokeWidth={1.5} />
+                        <span>{siAlert || error}</span>
+                      </div>
+                    )}
+
+                    <div className="au-field">
+                      <label className="au-label" htmlFor="si-email">
+                        Email
+                      </label>
+                      <input
+                        className="ds-input ds-input--lg"
+                        id="si-email"
+                        name="email"
+                        type="email"
+                        inputMode="email"
+                        autoComplete="username"
+                        placeholder="name@example.com"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        value={siEmail}
+                        aria-invalid={siErrors.email ? 'true' : undefined}
+                        aria-describedby={siErrors.email ? 'si-email-e' : undefined}
+                        data-autofocus
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSiEmail(val);
+                          if (siErrors.email) {
+                            setSiErrors((prev) => ({
+                              ...prev,
+                              email: validateEmail(val) || undefined,
+                            }));
+                          }
+                        }}
+                        onBlur={() => {
+                          if (siEmail) {
+                            setSiErrors((prev) => ({
+                              ...prev,
+                              email: validateEmail(siEmail) || undefined,
+                            }));
+                          }
+                        }}
+                      />
+                      {siErrors.email && (
+                        <p className="au-error" id="si-email-e">
+                          <AlertCircle size={14} strokeWidth={1.5} />
+                          <span>{siErrors.email}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    {!isPasswordless && (
+                      <div className="au-field">
+                        <div className="au-field__top">
+                          <label className="au-label" htmlFor="si-pw">
+                            Password
+                          </label>
+                          {supportsPasswordRecovery && (
+                            <button
+                              type="button"
+                              className="au-link au-link--sm"
+                              onClick={() => navigateView('forgot')}
+                            >
+                              Forgot password?
+                            </button>
+                          )}
+                        </div>
+                        <div className="au-ctl">
+                          <input
+                            className="ds-input ds-input--lg"
+                            id="si-pw"
+                            name="password"
+                            type={siReveal ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            placeholder="Your password"
+                            value={siPassword}
+                            aria-invalid={siErrors.password ? 'true' : undefined}
+                            aria-describedby={siErrors.password ? 'si-pw-e' : undefined}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSiPassword(val);
+                              if (siErrors.password) {
+                                setSiErrors((prev) => ({
+                                  ...prev,
+                                  password: val ? undefined : 'Enter your password.',
+                                }));
+                              }
+                            }}
+                            onKeyDown={(e) => setSiCaps(e.getModifierState?.('CapsLock') || false)}
+                            onKeyUp={(e) => setSiCaps(e.getModifierState?.('CapsLock') || false)}
+                            onBlur={() => {
+                              setSiCaps(false);
+                              if (siPassword) {
+                                setSiErrors((prev) => ({ ...prev, password: undefined }));
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="ds-icon-btn au-reveal"
+                            aria-label={siReveal ? 'Hide password' : 'Show password'}
+                            aria-pressed={siReveal}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setSiReveal((r) => !r);
+                              document.getElementById('si-pw')?.focus();
+                            }}
+                          >
+                            {siReveal ? <EyeOff size={16} strokeWidth={1.5} /> : <Eye size={16} strokeWidth={1.5} />}
+                          </button>
+                        </div>
+                        {siCaps && (
+                          <p className="au-hint au-caps">
+                            <AlertCircle size={14} strokeWidth={1.5} />
+                            <span>Caps Lock is on</span>
+                          </p>
+                        )}
+                        {siErrors.password && (
+                          <p className="au-error" id="si-pw-e">
+                            <AlertCircle size={14} strokeWidth={1.5} />
+                            <span>{siErrors.password}</span>
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      className="ds-btn ds-btn--primary ds-btn--lg au-submit"
+                      type="submit"
+                      aria-busy={isSubmitting}
+                      disabled={isSubmitting}
+                    >
+                      <Loader2 className="ic-spin" size={14} strokeWidth={1.75} />
+                      <span className="au-submit__label">
+                        {isPasswordless
+                          ? isSubmitting
+                            ? 'Sending code…'
+                            : 'Send sign-in code'
+                          : isSubmitting
+                          ? 'Signing in…'
+                          : 'Sign in'}
+                      </span>
+                    </button>
+                  </form>
+                </>
+              )}
             </section>
           )}
 
@@ -909,7 +1130,7 @@ export const AccountModal: React.FC = () => {
 
                 <div className="au-field">
                   <label className="au-label" htmlFor="su-name">
-                    Name
+                    Name {isPasswordless && <span className="au-opt">(optional)</span>}
                   </label>
                   <input
                     className="ds-input ds-input--lg"
@@ -921,11 +1142,11 @@ export const AccountModal: React.FC = () => {
                     value={suName}
                     aria-invalid={suErrors.name ? 'true' : undefined}
                     aria-describedby={suErrors.name ? 'su-name-e' : undefined}
-                    data-autofocus
+                    data-autofocus={!isPasswordless ? true : undefined}
                     onChange={(e) => {
                       const val = e.target.value;
                       setSuName(val);
-                      if (suErrors.name) {
+                      if (!isPasswordless && suErrors.name) {
                         setSuErrors((prev) => ({
                           ...prev,
                           name: val.trim() ? undefined : 'Enter your name.',
@@ -933,7 +1154,7 @@ export const AccountModal: React.FC = () => {
                       }
                     }}
                     onBlur={() => {
-                      if (suName) {
+                      if (!isPasswordless && suName) {
                         setSuErrors((prev) => ({
                           ...prev,
                           name: suName.trim() ? undefined : 'Enter your name.',
@@ -966,6 +1187,7 @@ export const AccountModal: React.FC = () => {
                     value={suEmail}
                     aria-invalid={suErrors.email ? 'true' : undefined}
                     aria-describedby={suErrors.email ? 'su-email-e' : undefined}
+                    data-autofocus={isPasswordless ? true : undefined}
                     onChange={(e) => {
                       const val = e.target.value;
                       setSuEmail(val);
@@ -993,6 +1215,8 @@ export const AccountModal: React.FC = () => {
                   )}
                 </div>
 
+                {!isPasswordless && (
+                  <>
                 <div className="au-field">
                   <label className="au-label" htmlFor="su-pw">
                     Password
@@ -1143,6 +1367,8 @@ export const AccountModal: React.FC = () => {
                     </p>
                   )}
                 </div>
+                  </>
+                )}
 
                 {/* Honeypot */}
                 <div className="au-hp" aria-hidden="true">
@@ -1247,7 +1473,7 @@ export const AccountModal: React.FC = () => {
                 </h2>
                 <p className="au__sub">
                   If this address can receive mail, we sent a 6-digit code to{' '}
-                  <b>{displayEmail}</b>.
+                  <b>{displayEmail}</b>. Expires in {OTP_EXPIRY_MINUTES} minutes.
                 </p>
               </header>
 
@@ -1260,36 +1486,26 @@ export const AccountModal: React.FC = () => {
                 )}
 
                 <div className="au-field">
-                  <label className="au-label" htmlFor="vf-code">
+                  <label className="au-label" id="vf-code-label" htmlFor="vf-code">
                     Verification code
                   </label>
-                  <input
-                    className="ds-input ds-input--lg au-otp"
-                    id="vf-code"
-                    name="code"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    autoComplete="one-time-code"
-                    placeholder="······"
+                  <OtpCodeInput
+                    idPrefix="vf-code"
+                    labelId="vf-code-label"
                     value={vfCode}
-                    aria-invalid={vfError ? 'true' : undefined}
-                    aria-describedby={vfError ? 'vf-code-e' : undefined}
-                    data-autofocus
-                    onChange={(e) => {
-                      const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    disabled={isSubmitting}
+                    invalid={Boolean(vfError)}
+                    describedBy={vfError ? 'vf-code-e' : undefined}
+                    onChange={(clean) => {
                       setVfCode(clean);
                       if (vfError) setVfError(null);
-                      if (clean.length === 6) {
-                        // Auto-submit on 6th digit
-                        setTimeout(() => {
-                          void handleVerifySubmit();
-                        }, 10);
-                      }
+                    }}
+                    onComplete={(full) => {
+                      void handleVerifySubmit(full);
                     }}
                   />
                   {vfError && (
-                    <p className="au-error" id="vf-code-e">
+                    <p className="au-error" id="vf-code-e" role="alert">
                       <AlertCircle size={14} strokeWidth={1.5} />
                       <span>{vfError}</span>
                     </p>
@@ -1300,7 +1516,7 @@ export const AccountModal: React.FC = () => {
                   className="ds-btn ds-btn--primary ds-btn--lg au-submit"
                   type="submit"
                   aria-busy={isSubmitting}
-                  aria-disabled={isSubmitting}
+                  disabled={isSubmitting}
                 >
                   <Loader2 className="ic-spin" size={14} strokeWidth={1.75} />
                   <span className="au-submit__label">
@@ -1313,10 +1529,10 @@ export const AccountModal: React.FC = () => {
                   <button
                     type="button"
                     className="au-link"
-                    disabled={localResendLeft > 0}
+                    disabled={resendCooldown > 0 || isSubmitting}
                     onClick={handleResend}
                   >
-                    {localResendLeft > 0 ? `Resend in ${localResendLeft}s` : 'Resend code'}
+                    {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
                   </button>
                 </div>
 
@@ -1325,6 +1541,7 @@ export const AccountModal: React.FC = () => {
                     type="button"
                     className="au-link"
                     style={{ fontSize: 'var(--text-sm)' }}
+                    disabled={isSubmitting}
                     onClick={() => navigateView('signup')}
                   >
                     Use a different email
@@ -1335,7 +1552,7 @@ export const AccountModal: React.FC = () => {
           )}
 
           {/* ============ FORGOT PASSWORD ============ */}
-          {localView === 'forgot' && (
+          {localView === 'forgot' && supportsPasswordRecovery && (
             <section className="au__view" data-view="forgot">
               <header className="au__head">
                 <h2 className="au__title" id="au-t-forgot">
@@ -1411,7 +1628,7 @@ export const AccountModal: React.FC = () => {
           )}
 
           {/* ============ FORGOT SENT ============ */}
-          {localView === 'forgot-sent' && (
+          {localView === 'forgot-sent' && supportsPasswordRecovery && (
             <section className="au__view" data-view="forgot-sent">
               <header className="au__head">
                 <div className="au-done">
@@ -1444,20 +1661,38 @@ export const AccountModal: React.FC = () => {
                   <CheckCircle2 size={20} strokeWidth={1.5} />
                 </div>
                 <h2 className="au__title" id="au-t-done">
-                  You’re all set
+                  {isPasswordless && authState !== 'authenticated' ? 'Email verified' : 'You’re all set'}
                 </h2>
                 <p className="au__sub">
-                  Your account is ready. Cloud sync is now on for this device.
+                  {isPasswordless && authState !== 'authenticated'
+                    ? 'Your email is verified. Sign in with a 6-digit code to enable cloud sync on this device.'
+                    : 'Your account is ready. Cloud sync is now on for this device.'}
                 </p>
               </header>
-              <button
-                className="ds-btn ds-btn--primary ds-btn--lg au-submit"
-                type="button"
-                data-autofocus
-                onClick={closeAccountModal}
-              >
-                Start writing
-              </button>
+              {isPasswordless && authState !== 'authenticated' ? (
+                <button
+                  className="ds-btn ds-btn--primary ds-btn--lg au-submit"
+                  type="button"
+                  data-autofocus
+                  onClick={() => {
+                    if (displayEmail && !siEmail) {
+                      setSiEmail(displayEmail);
+                    }
+                    navigateView('signin');
+                  }}
+                >
+                  Sign in with email code
+                </button>
+              ) : (
+                <button
+                  className="ds-btn ds-btn--primary ds-btn--lg au-submit"
+                  type="button"
+                  data-autofocus
+                  onClick={closeAccountModal}
+                >
+                  Start writing
+                </button>
+              )}
             </section>
           )}
 
@@ -1465,13 +1700,26 @@ export const AccountModal: React.FC = () => {
           {localView === 'account_details' && (
             <section className="au__view" data-view="account_details">
               <header className="au__head">
-                <div className="au-done">
-                  <Cloud size={20} strokeWidth={1.5} />
-                </div>
+                <AccountAvatar
+                  descriptor={avatar}
+                  accountId={user?.id ?? null}
+                  size={48}
+                  shape="circle"
+                  decorative
+                  style={{ marginBottom: 'var(--space-2)' }}
+                />
                 <h2 className="au__title" id="au-t-details">
                   {user?.name || 'Akhar Studio Account'}
                 </h2>
-                <p className="au__sub">{user?.email || 'Not signed in'}</p>
+                <p className="au__sub">
+                  {user?.email || 'Not signed in'}
+                  {user && (
+                    <>
+                      {' · '}
+                      <span>{user.emailVerification ? 'Verified' : 'Unverified'}</span>
+                    </>
+                  )}
+                </p>
               </header>
 
               {(error || statusMessage) && (
@@ -1521,7 +1769,7 @@ export const AccountModal: React.FC = () => {
                   </button>
                 ) : null}
 
-                {user?.emailVerification && (
+                {user?.emailVerification && supportsCloudSync && (
                   <div className="au-verify" data-state="verified">
                     <span className="au-verify__icon">
                       <CheckCircle2 className="ic-check" size={16} strokeWidth={1.5} />
@@ -1546,7 +1794,21 @@ export const AccountModal: React.FC = () => {
                   </div>
                 )}
 
-                {conflicts.length > 0 && (
+                {user?.emailVerification && !supportsCloudSync && (
+                  <div className="au-verify" data-state="idle">
+                    <span className="au-verify__icon">
+                      <Shield className="ic-shield" size={16} strokeWidth={1.5} />
+                    </span>
+                    <span className="au-verify__text">
+                      <span className="au-verify__label">Cloud sync</span>
+                      <span className="au-verify__meta">
+                        Not yet available for this account provider
+                      </span>
+                    </span>
+                  </div>
+                )}
+
+                {supportsCloudSync && conflicts.length > 0 && (
                   <button
                     type="button"
                     className="ds-btn ds-btn--lg au-submit"
@@ -1559,7 +1821,7 @@ export const AccountModal: React.FC = () => {
                   </button>
                 )}
 
-                {syncStatus.isEnabled && user?.emailVerification && (
+                {supportsCloudSync && syncStatus.isEnabled && user?.emailVerification && (
                   <div className="au-btn-row" style={{ gridTemplateColumns: '1fr 1fr' }}>
                     <button
                       type="button"
@@ -1581,23 +1843,77 @@ export const AccountModal: React.FC = () => {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  className="ds-btn ds-btn--lg au-submit"
-                  disabled={isLoggingOut}
-                  onClick={async () => {
-                    setIsLoggingOut(true);
-                    try {
-                      await logout();
-                      closeAccountModal();
-                    } finally {
-                      setIsLoggingOut(false);
-                    }
-                  }}
-                >
-                  <LogOut size={14} strokeWidth={1.5} />
-                  <span>{isLoggingOut ? 'Signing out…' : 'Sign out'}</span>
-                </button>
+                <div className="au-verify" data-state={isEncryptionAvailable ? 'verified' : 'error'}>
+                  <span className="au-verify__icon">
+                    <Shield className="ic-shield" size={16} strokeWidth={1.5} />
+                    <CheckCircle2 className="ic-check" size={16} strokeWidth={1.5} />
+                    <AlertCircle className="ic-alert" size={16} strokeWidth={1.5} />
+                  </span>
+                  <span className="au-verify__text">
+                    <span className="au-verify__label">Session</span>
+                    <span className="au-verify__meta">
+                      {isPasswordless ? 'Passwordless email code' : 'Password session'} ·{' '}
+                      {isEncryptionAvailable ? 'Encrypted on this device' : 'OS encryption unavailable'}
+                    </span>
+                  </span>
+                </div>
+
+                {isPasswordless && authState === 'authenticated' ? (
+                  <div className="au-btn-row" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                    <button
+                      type="button"
+                      className="ds-btn ds-btn--lg"
+                      disabled={isLoggingOut || isLoggingOutAll}
+                      onClick={async () => {
+                        setIsLoggingOut(true);
+                        try {
+                          await logout();
+                          closeAccountModal();
+                        } finally {
+                          setIsLoggingOut(false);
+                        }
+                      }}
+                    >
+                      <LogOut size={14} strokeWidth={1.5} />
+                      <span>{isLoggingOut ? 'Signing out…' : 'Sign out'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ds-btn ds-btn--lg"
+                      disabled={isLoggingOut || isLoggingOutAll}
+                      onClick={async () => {
+                        setIsLoggingOutAll(true);
+                        try {
+                          await logoutAll();
+                          closeAccountModal();
+                        } finally {
+                          setIsLoggingOutAll(false);
+                        }
+                      }}
+                    >
+                      <LogOut size={14} strokeWidth={1.5} />
+                      <span>{isLoggingOutAll ? 'Signing out…' : 'Sign out all devices'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="ds-btn ds-btn--lg au-submit"
+                    disabled={isLoggingOut}
+                    onClick={async () => {
+                      setIsLoggingOut(true);
+                      try {
+                        await logout();
+                        closeAccountModal();
+                      } finally {
+                        setIsLoggingOut(false);
+                      }
+                    }}
+                  >
+                    <LogOut size={14} strokeWidth={1.5} />
+                    <span>{isLoggingOut ? 'Signing out…' : 'Sign out'}</span>
+                  </button>
+                )}
               </div>
             </section>
           )}

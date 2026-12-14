@@ -6,262 +6,441 @@
  * accepting the remote cloud revision, or saving a distinct duplicate copy.
  */
 
-import React, { useState } from 'react';
-import { X, AlertTriangle, Cloud, Laptop, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useRef, useId, useCallback } from 'react';
+import { X } from 'lucide-react';
 import { useCloudSync } from '../context/CloudSyncContext';
 import { ConflictResolutionChoice } from '../../types/sync';
-import { ProjectSnapshot } from '../../main/cloud/ProjectSnapshotManager';
+import { useModalTransition } from '../hooks/useModalTransition';
+import { useHidePersistentHints } from '../hooks/useHidePersistentHints';
+
+const CHOICE_ORDER: ConflictResolutionChoice[] = ['save_duplicate', 'keep_local', 'use_cloud' as any].map(
+  (c) => (c === 'use_cloud' ? 'keep_remote' : c)
+) as ConflictResolutionChoice[];
+
+interface ComparisonRow {
+  label: string;
+  local: string | number;
+  cloud: string | number;
+}
 
 export const ConflictResolutionModal: React.FC = () => {
   const { isConflictModalOpen, activeConflict, resolveConflict, closeConflictModal } = useCloudSync();
+  const hideHints = useHidePersistentHints();
+
+  const isOpen = isConflictModalOpen && !!activeConflict;
+  const { mounted, scrimClassName } = useModalTransition(isOpen);
+
+  const [cachedConflict, setCachedConflict] = useState(activeConflict);
+  useEffect(() => {
+    if (activeConflict) {
+      setCachedConflict(activeConflict);
+    }
+  }, [activeConflict]);
+
+  const conflict = activeConflict || cachedConflict;
+
   const [isResolving, setIsResolving] = useState(false);
   const [selectedChoice, setSelectedChoice] = useState<ConflictResolutionChoice>('save_duplicate');
   const [error, setError] = useState<string | null>(null);
 
-  if (!isConflictModalOpen || !activeConflict) {
+  const uid = useId();
+  const titleId = `${uid}-title`;
+  const subId = `${uid}-sub`;
+  const labelId = `${uid}-label`;
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const compareRef = useRef<HTMLDivElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef<Record<ConflictResolutionChoice, HTMLDivElement | null>>({
+    save_duplicate: null,
+    keep_local: null,
+    keep_remote: null,
+  });
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    setError(null);
+    setSelectedChoice('save_duplicate');
+    setIsResolving(false);
+  }, [activeConflict?.id]);
+
+  // Manage focus on open/close
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      lastFocusRef.current = document.activeElement as HTMLElement | null;
+      wasOpenRef.current = true;
+      requestAnimationFrame(() => {
+        dialogRef.current?.removeAttribute('data-kbd');
+        optionRefs.current[selectedChoice]?.focus();
+      });
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const prev = lastFocusRef.current;
+      if (prev && typeof prev.focus === 'function') {
+        try {
+          prev.focus();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [isOpen]);
+
+  const handleLater = useCallback(() => {
+    if (isResolving) return;
+    closeConflictModal();
+  }, [isResolving, closeConflictModal]);
+
+  // Document-level Esc handler so it works even if focus fell to <body>
+  useEffect(() => {
+    if (!isOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        handleLater();
+      }
+    };
+    document.addEventListener('keydown', onEsc, true);
+    return () => document.removeEventListener('keydown', onEsc, true);
+  }, [isOpen, handleLater]);
+
+  // Set truncation tooltips ONLY when text overflows and hints are not hidden
+  const updateTruncationTitles = useCallback(() => {
+    const container = compareRef.current;
+    if (!container) return;
+    const spans = container.querySelectorAll<HTMLSpanElement>('.cf-v > span');
+    spans.forEach((span) => {
+      if (!hideHints && span.scrollWidth > span.clientWidth) {
+        span.title = span.textContent || '';
+      } else {
+        span.removeAttribute('title');
+      }
+    });
+  }, [hideHints]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    updateTruncationTitles();
+    window.addEventListener('resize', updateTruncationTitles);
+    return () => window.removeEventListener('resize', updateTruncationTitles);
+  }, [mounted, conflict?.id, hideHints, updateTruncationTitles]);
+
+  if (!mounted || !conflict) {
     return null;
   }
 
-  let localSnapshot: ProjectSnapshot | null = null;
-  let remoteSnapshot: ProjectSnapshot | null = null;
+  let localSnapshot: any = null;
+  let remoteSnapshot: any = null;
 
   try {
-    localSnapshot = JSON.parse(activeConflict.localSnapshotJson);
+    localSnapshot = JSON.parse(conflict.localSnapshotJson);
   } catch {
     // ignore
   }
 
   try {
-    remoteSnapshot = JSON.parse(activeConflict.remoteSnapshotJson);
+    remoteSnapshot = JSON.parse(conflict.remoteSnapshotJson);
   } catch {
     // ignore
   }
+
+  const localProject = localSnapshot?.project ?? (Array.isArray(localSnapshot?.drafts) ? localSnapshot : null);
+  const localActiveDraft = localProject?.drafts?.find((d: any) => d.id === localProject?.activeDraftId);
+  const remoteProject = remoteSnapshot?.project ?? (Array.isArray(remoteSnapshot?.drafts) ? remoteSnapshot : null);
+  const remoteActiveDraft = remoteProject?.drafts?.find((d: any) => d.id === remoteProject?.activeDraftId);
+
+  const localName = localProject?.title || localSnapshot?.title || 'Screenplay';
+  const remoteName =
+    remoteProject?.title ||
+    remoteSnapshot?.title ||
+    (remoteSnapshot?.note ? 'Deleted / Pre-Deletion State' : 'Screenplay');
+
+  const localDrafts = localProject?.drafts?.length || 1;
+  const remoteDrafts = remoteProject
+    ? remoteProject.drafts?.length || 1
+    : remoteSnapshot?.note
+    ? 'Deleted locally / Archived in cloud'
+    : 1;
+
+  const localActive = localActiveDraft?.name || localProject?.activeDraftId || 'Master';
+  const remoteActive = remoteProject
+    ? remoteActiveDraft?.name || remoteProject.activeDraftId || 'Master'
+    : '—';
+
+  const rows: ComparisonRow[] = [
+    { label: 'Name', local: localName, cloud: remoteName },
+    { label: 'Drafts', local: localDrafts, cloud: remoteDrafts },
+    { label: 'Active draft', local: localActive, cloud: remoteActive },
+  ];
 
   const handleResolve = async () => {
+    if (isResolving) return;
     setIsResolving(true);
     setError(null);
     try {
-      const success = await resolveConflict(activeConflict.id, selectedChoice);
-      if (!success) {
-        setError('Failed to resolve conflict. Please try again.');
+      const res = await resolveConflict(conflict.id, selectedChoice);
+      if (!res.success) {
+        setError(res.error || 'Failed to resolve conflict. Please try again.');
+        setIsResolving(false);
+        requestAnimationFrame(() => confirmBtnRef.current?.focus());
+      } else {
+        setIsResolving(false);
       }
     } catch (err: any) {
-      setError(err?.message || 'Conflict resolution failed.');
-    } finally {
+      setError(err?.message || 'Failed to resolve conflict. Please try again.');
       setIsResolving(false);
+      requestAnimationFrame(() => confirmBtnRef.current?.focus());
     }
+  };
+
+  const selectChoice = (choice: ConflictResolutionChoice, focusOption = false) => {
+    if (isResolving) return;
+    setSelectedChoice(choice);
+    if (focusOption) {
+      optionRefs.current[choice]?.focus();
+    }
+  };
+
+  const handleScrimKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    dialogRef.current?.setAttribute('data-kbd', '');
+
+    if (e.key === 'Tab') {
+      const dlg = dialogRef.current;
+      if (!dlg) return;
+      const focusables = Array.from(
+        dlg.querySelectorAll<HTMLElement>('button:not([disabled]), [role="radio"][tabindex="0"]')
+      ).filter((el) => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
+  const handleOptionKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, current: ConflictResolutionChoice) => {
+    if (isResolving) return;
+    const idx = CHOICE_ORDER.indexOf(selectedChoice);
+    let next: ConflictResolutionChoice | null = null;
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      next = CHOICE_ORDER[(idx + 1) % CHOICE_ORDER.length];
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      next = CHOICE_ORDER[(idx + CHOICE_ORDER.length - 1) % CHOICE_ORDER.length];
+    } else if (e.key === 'Home') {
+      next = CHOICE_ORDER[0];
+    } else if (e.key === 'End') {
+      next = CHOICE_ORDER[CHOICE_ORDER.length - 1];
+    } else if (e.key === ' ') {
+      next = current;
+    }
+
+    if (next) {
+      e.preventDefault();
+      selectChoice(next, true);
+    }
+    // Enter on a radio option intentionally does NOT confirm
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none"
-      onClick={closeConflictModal}
+      className={scrimClassName}
+      onPointerDown={() => dialogRef.current?.removeAttribute('data-kbd')}
+      onKeyDown={handleScrimKeyDown}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          handleLater();
+        }
+      }}
     >
       <div
-        className="w-full max-w-xl rounded-xl border flex flex-col overflow-hidden shadow-2xl"
-        style={{
-          background: 'var(--surface-chrome)',
-          borderColor: 'var(--line-separator)',
-          color: 'var(--text-primary)',
-        }}
+        ref={dialogRef}
+        className="ds-dialog cf"
+        tabIndex={-1}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={subId}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div
-          className="px-5 py-4 flex items-center justify-between border-b"
-          style={{ borderColor: 'var(--line-separator)' }}
-        >
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
-              style={{ background: 'rgba(234, 88, 12, 0.15)', color: '#f97316' }}
-            >
-              <AlertTriangle size={18} />
-            </div>
-            <div>
-              <h3 className="font-semibold text-base leading-tight">Screenplay Conflict Detected</h3>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                Changes were saved on another device. Both versions have been safely preserved.
-              </p>
-            </div>
+        <header className="cf-head">
+          <div className="cf-head__txt">
+            <h2 className="cf-title" id={titleId}>
+              Screenplay Conflict Detected
+            </h2>
+            <p className="cf-sub" id={subId}>
+              Changes were saved on another device. Both versions have been safely preserved.
+            </p>
           </div>
           <button
             type="button"
-            onClick={closeConflictModal}
-            className="ds-icon-btn text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            title="Close"
+            className="ds-icon-btn"
+            onClick={handleLater}
+            disabled={isResolving}
+            title={hideHints ? undefined : 'Close'}
+            aria-label="Close"
           >
             <X size={16} />
           </button>
-        </div>
+        </header>
 
-        {/* Content */}
-        <div className="p-5 flex flex-col gap-4">
-          {error && (
-            <div
-              className="p-3 rounded text-xs text-[var(--text-danger)] flex items-center gap-2"
-              style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.2)' }}
-            >
-              <AlertTriangle size={14} className="shrink-0" />
-              <span>{error}</span>
+        {/* Body */}
+        <div className="cf-body">
+          {/* Comparison Block */}
+          <div className="cf-compare" ref={compareRef}>
+            <div className="cf-k" aria-hidden="true" />
+            <div className="cf-col">
+              <span>This device</span>
+              <span className="cf-rev" title={hideHints ? undefined : undefined}>
+                r{conflict.localRevision}
+              </span>
             </div>
-          )}
-
-          {/* Version Cards Comparison */}
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            {/* Local Version */}
-            <div
-              className="p-3.5 rounded-lg border flex flex-col gap-2"
-              style={{ background: 'var(--surface-sunken)', borderColor: 'var(--line-separator)' }}
-            >
-              <div className="flex items-center justify-between font-semibold">
-                <span className="flex items-center gap-1.5" style={{ color: 'var(--text-accent)' }}>
-                  <Laptop size={14} />
-                  <span>This Device</span>
-                </span>
-                <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-[var(--surface-control)]">
-                  r{activeConflict.localRevision}
-                </span>
-              </div>
-              <div className="flex flex-col gap-1 text-[11px] text-[var(--text-secondary)]">
-                <span className="truncate font-medium text-[var(--text-primary)]">
-                  {localSnapshot?.title || 'Screenplay'}
-                </span>
-                <span>Drafts: {localSnapshot?.project?.drafts?.length || 1}</span>
-                <span>Active Draft: {localSnapshot?.project?.activeDraftId || 'Master'}</span>
-              </div>
+            <div className="cf-col">
+              <span>Cloud version</span>
+              <span className="cf-rev">r{conflict.remoteRevision}</span>
             </div>
 
-            {/* Remote Cloud Version */}
-            <div
-              className="p-3.5 rounded-lg border flex flex-col gap-2"
-              style={{ background: 'var(--surface-sunken)', borderColor: 'var(--line-separator)' }}
-            >
-              <div className="flex items-center justify-between font-semibold">
-                <span className="flex items-center gap-1.5" style={{ color: 'var(--green-800)' }}>
-                  <Cloud size={14} />
-                  <span>Cloud Version</span>
-                </span>
-                <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-[var(--surface-control)]">
-                  r{activeConflict.remoteRevision}
-                </span>
-              </div>
-              <div className="flex flex-col gap-1 text-[11px] text-[var(--text-secondary)]">
-                <span className="truncate font-medium text-[var(--text-primary)]">
-                  {remoteSnapshot?.title || 'Screenplay'}
-                </span>
-                <span>Drafts: {remoteSnapshot?.project?.drafts?.length || 1}</span>
-                <span>Active Draft: {remoteSnapshot?.project?.activeDraftId || 'Master'}</span>
-              </div>
-            </div>
+            {rows.map((row) => {
+              const isDiff = String(row.local) !== String(row.cloud);
+              return (
+                <React.Fragment key={row.label}>
+                  <div className="cf-k">{row.label}</div>
+                  <div className="cf-v" {...(isDiff ? { 'data-diff': '' } : {})}>
+                    <span>{row.local}</span>
+                  </div>
+                  <div className="cf-v" {...(isDiff ? { 'data-diff': '' } : {})}>
+                    <span>{row.cloud}</span>
+                  </div>
+                </React.Fragment>
+              );
+            })}
           </div>
 
-          {/* Decision Choices */}
-          <div className="flex flex-col gap-2 mt-1">
-            <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
-              Select Resolution:
-            </span>
+          {/* Resolution Section */}
+          <div className="cf-label" id={labelId}>
+            Select resolution
+          </div>
 
-            {/* Option 1: Save Duplicate Copy (Recommended) */}
-            <label
-              className={`p-3 rounded-lg border flex items-start gap-3 cursor-pointer transition-colors ${
-                selectedChoice === 'save_duplicate' ? 'border-[var(--text-accent)] bg-[var(--surface-control)]' : 'border-[var(--line-separator)] bg-transparent hover:bg-[var(--surface-sunken)]'
-              }`}
+          <div className="cf-opts" role="radiogroup" aria-labelledby={labelId}>
+            {/* Option 1: Save Separate Duplicate Copy (Recommended) */}
+            <div
+              ref={(el) => {
+                optionRefs.current.save_duplicate = el;
+              }}
+              className="cf-opt"
+              role="radio"
+              aria-checked={selectedChoice === 'save_duplicate'}
+              aria-disabled={isResolving}
+              tabIndex={selectedChoice === 'save_duplicate' ? 0 : -1}
+              onClick={() => selectChoice('save_duplicate', true)}
+              onKeyDown={(e) => handleOptionKeyDown(e, 'save_duplicate')}
             >
-              <input
-                type="radio"
-                name="conflict-choice"
-                checked={selectedChoice === 'save_duplicate'}
-                onChange={() => setSelectedChoice('save_duplicate')}
-                className="mt-0.5"
-              />
-              <div className="flex flex-col gap-0.5">
-                <div className="flex items-center gap-1.5 font-medium text-sm">
+              <span className="cf-radio" aria-hidden="true" />
+              <div className="cf-opt__main">
+                <div className="cf-opt__title">
                   <span>Save Separate Duplicate Copy</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--green-800)] text-black font-semibold">
-                    Recommended
-                  </span>
+                  <span className="cf-rec">Recommended</span>
                 </div>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Forks this device's edits into a new screenplay copy (<code>(Conflict Copy)</code>) so nothing is lost, and updates this project to the latest cloud version.
+                <p className="cf-opt__help">
+                  Forks this device&rsquo;s edits into a new screenplay copy (<code>Conflict Copy</code>) so nothing is
+                  lost, and updates this project to the latest cloud version.
                 </p>
               </div>
-            </label>
+            </div>
 
             {/* Option 2: Keep This Device's Version */}
-            <label
-              className={`p-3 rounded-lg border flex items-start gap-3 cursor-pointer transition-colors ${
-                selectedChoice === 'keep_local' ? 'border-[var(--text-accent)] bg-[var(--surface-control)]' : 'border-[var(--line-separator)] bg-transparent hover:bg-[var(--surface-sunken)]'
-              }`}
+            <div
+              ref={(el) => {
+                optionRefs.current.keep_local = el;
+              }}
+              className="cf-opt"
+              role="radio"
+              aria-checked={selectedChoice === 'keep_local'}
+              aria-disabled={isResolving}
+              tabIndex={selectedChoice === 'keep_local' ? 0 : -1}
+              onClick={() => selectChoice('keep_local', true)}
+              onKeyDown={(e) => handleOptionKeyDown(e, 'keep_local')}
             >
-              <input
-                type="radio"
-                name="conflict-choice"
-                checked={selectedChoice === 'keep_local'}
-                onChange={() => setSelectedChoice('keep_local')}
-                className="mt-0.5"
-              />
-              <div className="flex flex-col gap-0.5">
-                <span className="font-medium text-sm">Keep This Device's Version</span>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Advances the cloud revision to a newer version with this device's changes.
+              <span className="cf-radio" aria-hidden="true" />
+              <div className="cf-opt__main">
+                <div className="cf-opt__title">
+                  <span>Keep This Device&rsquo;s Version</span>
+                </div>
+                <p className="cf-opt__help">
+                  Advances the cloud revision to a newer version with this device&rsquo;s changes.
                 </p>
               </div>
-            </label>
+            </div>
 
             {/* Option 3: Use Cloud Version */}
-            <label
-              className={`p-3 rounded-lg border flex items-start gap-3 cursor-pointer transition-colors ${
-                selectedChoice === 'keep_remote' ? 'border-[var(--text-accent)] bg-[var(--surface-control)]' : 'border-[var(--line-separator)] bg-transparent hover:bg-[var(--surface-sunken)]'
-              }`}
+            <div
+              ref={(el) => {
+                optionRefs.current.keep_remote = el;
+              }}
+              className="cf-opt"
+              role="radio"
+              aria-checked={selectedChoice === 'keep_remote'}
+              aria-disabled={isResolving}
+              tabIndex={selectedChoice === 'keep_remote' ? 0 : -1}
+              onClick={() => selectChoice('keep_remote', true)}
+              onKeyDown={(e) => handleOptionKeyDown(e, 'keep_remote')}
             >
-              <input
-                type="radio"
-                name="conflict-choice"
-                checked={selectedChoice === 'keep_remote'}
-                onChange={() => setSelectedChoice('keep_remote')}
-                className="mt-0.5"
-              />
-              <div className="flex flex-col gap-0.5">
-                <span className="font-medium text-sm">Use Cloud Version</span>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Replaces this device's local project with the version saved in the cloud.
+              <span className="cf-radio" aria-hidden="true" />
+              <div className="cf-opt__main">
+                <div className="cf-opt__title">
+                  <span>Use Cloud Version</span>
+                </div>
+                <p className="cf-opt__help">
+                  Replaces this device&rsquo;s local project with the version saved in the cloud.
                 </p>
               </div>
-            </label>
+            </div>
           </div>
+
+          {/* Quiet error line above footer */}
+          {error && (
+            <p className="cf-error" role="alert" data-state="open">
+              {error}
+            </p>
+          )}
         </div>
 
         {/* Footer */}
-        <div
-          className="px-5 py-3.5 flex items-center justify-between border-t bg-[var(--surface-chrome)]"
-          style={{ borderColor: 'var(--line-separator)' }}
-        >
+        <footer className="cf-foot">
           <button
             type="button"
-            onClick={closeConflictModal}
+            className="ds-btn ds-btn--quiet"
+            onClick={handleLater}
             disabled={isResolving}
-            className="ds-btn ds-btn--quiet cursor-pointer text-xs"
           >
             Decide Later
           </button>
 
           <button
+            ref={confirmBtnRef}
             type="button"
+            className="ds-btn ds-btn--primary"
             onClick={handleResolve}
             disabled={isResolving}
-            className="ds-btn ds-btn--primary flex items-center gap-1.5 cursor-pointer text-xs font-semibold px-4 py-2"
+            aria-busy={isResolving}
           >
             {isResolving ? (
               <>
-                <Loader2 size={13} className="animate-spin" />
-                <span>Applying Decision...</span>
+                <span className="cf-spin" aria-hidden="true" />
+                Resolving…
               </>
             ) : (
-              <span>Confirm & Resolve</span>
+              'Confirm & Resolve'
             )}
           </button>
-        </div>
+        </footer>
       </div>
     </div>
   );

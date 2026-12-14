@@ -14,6 +14,8 @@
 @import './styles/dropdown.css';
 @import './styles/welcome.css';
 @import './styles/tabs.css';
+@import './styles/conflict-tokens.css';
+@import './styles/conflict.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

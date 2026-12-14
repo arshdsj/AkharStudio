@@ -3,7 +3,7 @@
  * English ('en') is the default; Hindi ('hi' / हिन्दी) is selectable in Settings.
  */
 
-export type UILanguage = 'en' | 'hi';
+export type UILanguage = 'en' | 'hi' | 'pa';
 
 export const UI_LANGUAGE_STORAGE_KEY = 'akhar_ui_language';
 export const DEFAULT_UI_LANGUAGE: UILanguage = 'en';
@@ -11,6 +11,7 @@ export const DEFAULT_UI_LANGUAGE: UILanguage = 'en';
 export const UI_LANGUAGE_OPTIONS: { value: UILanguage; label: string; nativeLabel: string }[] = [
   { value: 'en', label: 'English', nativeLabel: 'English (Default)' },
   { value: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी' },
+  { value: 'pa', label: 'Punjabi', nativeLabel: 'ਪੰਜਾਬੀ' },
 ];
 
 export const TRANSLATIONS = {
@@ -232,6 +233,46 @@ export const TRANSLATIONS = {
     'keyboard.shift': 'Shift',
     'keyboard.space': 'Space',
     'keyboard.backspace': 'Backspace',
+
+    // Automatic Offline Backup & Recovery
+    'backup.navTitle': 'Backup',
+    'backup.section.schedule': 'Automatic Backup',
+    'backup.frequency.label': 'Automatic backup frequency',
+    'backup.frequency.desc': 'Automatically snapshots your local screenplay database, assets, revisions, and custom dictionary.',
+    'backup.frequency.disabled': 'Disabled',
+    'backup.frequency.every_6_hours': 'Every 6 hours',
+    'backup.frequency.every_12_hours': 'Every 12 hours',
+    'backup.frequency.daily': 'Daily',
+    'backup.frequency.every_3_days': 'Every 3 days',
+    'backup.frequency.weekly': 'Weekly',
+    'backup.status.label': 'Automatic backup status',
+    'backup.status.idle': 'Ready',
+    'backup.status.running': 'Backing up…',
+    'backup.status.success': 'Healthy',
+    'backup.status.failed': 'Failed',
+    'backup.status.unavailable': 'Destination unavailable',
+    'backup.status.disabled': 'Automatic backups disabled',
+    'backup.lastSuccess.label': 'Last successful backup',
+    'backup.lastSuccess.never': 'Never',
+    'backup.nextScheduled.label': 'Next scheduled backup',
+    'backup.nextScheduled.disabled': 'Disabled',
+    'backup.retained.label': 'Backups currently retained',
+    'backup.retained.count': '{count} of {max} retained',
+    'backup.destination.label': 'Current backup destination',
+    'backup.actions.openFolder': 'Open Backup Folder',
+    'backup.actions.changeLocation': 'Change Backup Location',
+    'backup.actions.createNow': 'Create Backup Now',
+    'backup.actions.creating': 'Creating backup…',
+    'backup.actions.restore': 'Restore Backup',
+    'backup.actions.restoring': 'Restoring…',
+    'backup.security.title': 'Encryption & Recovery',
+    'backup.security.encryptedAccount': 'Account-bound AES-256-GCM encryption active',
+    'backup.security.anonymous': 'Anonymous mode (unencrypted, SHA-256 verified)',
+    'backup.passphrase.title': 'Cross-device recovery passphrase',
+    'backup.passphrase.desc': 'Optional passphrase so encrypted backups can also be restored on another machine or after reinstalling the OS.',
+    'backup.passphrase.set': 'Set recovery passphrase',
+    'backup.passphrase.update': 'Update passphrase',
+    'backup.passphrase.clear': 'Remove passphrase',
   },
 
   hi: {
@@ -452,13 +493,95 @@ export const TRANSLATIONS = {
     'keyboard.shift': 'शिफ्ट',
     'keyboard.space': 'स्पेस',
     'keyboard.backspace': 'बैकस्पेस',
+
+    // Automatic Offline Backup & Recovery (Hindi)
+    'backup.navTitle': 'बैकअप',
+    'backup.section.schedule': 'स्वचालित बैकअप',
+    'backup.frequency.label': 'स्वचालित बैकअप आवृत्ति',
+    'backup.frequency.desc': 'आपकी स्थानीय पटकथा लाइब्रेरी, संसाधन, संशोधन और कस्टम शब्दकोश का स्वचालित स्नैपशॉट बनाता है।',
+    'backup.frequency.disabled': 'अक्षम',
+    'backup.frequency.every_6_hours': 'हर 6 घंटे में',
+    'backup.frequency.every_12_hours': 'हर 12 घंटे में',
+    'backup.frequency.daily': 'दैनिक',
+    'backup.frequency.every_3_days': 'हर 3 दिन में',
+    'backup.frequency.weekly': 'साप्ताहिक',
+    'backup.status.label': 'स्वचालित बैकअप स्थिति',
+    'backup.status.idle': 'तैयार',
+    'backup.status.running': 'बैकअप हो रहा है…',
+    'backup.status.success': 'सफल',
+    'backup.status.failed': 'विफल',
+    'backup.status.unavailable': 'गंतव्य उपलब्ध नहीं है',
+    'backup.status.disabled': 'स्वचालित बैकअप अक्षम',
+    'backup.lastSuccess.label': 'अंतिम सफल बैकअप',
+    'backup.lastSuccess.never': 'कभी नहीं',
+    'backup.nextScheduled.label': 'अगला निर्धारित बैकअप',
+    'backup.nextScheduled.disabled': 'अक्षम',
+    'backup.retained.label': 'वर्तमान में सुरक्षित बैकअप',
+    'backup.retained.count': '{max} में से {count} सुरक्षित',
+    'backup.destination.label': 'वर्तमान बैकअप स्थान',
+    'backup.actions.openFolder': 'बैकअप फ़ोल्डर खोलें',
+    'backup.actions.changeLocation': 'बैकअप स्थान बदलें',
+    'backup.actions.createNow': 'अभी बैकअप बनाएं',
+    'backup.actions.creating': 'बैकअप बन रहा है…',
+    'backup.actions.restore': 'बैकअप पुनर्स्थापित करें',
+    'backup.actions.restoring': 'पुनर्स्थापित हो रहा है…',
+    'backup.security.title': 'एन्क्रिप्शन और पुनर्प्राप्ति',
+    'backup.security.encryptedAccount': 'खाता-बद्ध AES-256-GCM एन्क्रिप्शन सक्रिय',
+    'backup.security.anonymous': 'अनाम मोड (अनएन्क्रिप्टेड, SHA-256 सत्यापित)',
+    'backup.passphrase.title': 'क्रॉस-डिवाइस रिकवरी पासफ़्रेज़',
+    'backup.passphrase.desc': 'वैकल्पिक पासफ़्रेज़ ताकि एन्क्रिप्टेड बैकअप दूसरे कंप्यूटर या OS रीइंस्टॉल के बाद भी पुनर्स्थापित हो सकें।',
+    'backup.passphrase.set': 'रिकवरी पासफ़्रेज़ सेट करें',
+    'backup.passphrase.update': 'पासफ़्रेज़ बदलें',
+    'backup.passphrase.clear': 'पासफ़्रेज़ हटाएं',
+  },
+
+  pa: {
+    // Automatic Offline Backup & Recovery (Punjabi / Gurmukhi)
+    'backup.navTitle': 'ਬੈਕਅੱਪ',
+    'backup.section.schedule': 'ਆਟੋਮੈਟਿਕ ਬੈਕਅੱਪ',
+    'backup.frequency.label': 'ਆਟੋਮੈਟਿਕ ਬੈਕਅੱਪ ਅੰਤਰਾਲ',
+    'backup.frequency.desc': 'ਤੁਹਾਡੀ ਲੋਕਲ ਸਕ੍ਰਿਪਟ ਲਾਇਬ੍ਰੇਰੀ, ਸੰਪਤੀਆਂ, ਸੋਧਾਂ ਅਤੇ ਕਸਟਮ ਡਿਕਸ਼ਨਰੀ ਦਾ ਆਟੋਮੈਟਿਕ ਸਨੈਪਸ਼ਾਟ ਲੈਂਦਾ ਹੈ।',
+    'backup.frequency.disabled': 'ਬੰਦ (Disabled)',
+    'backup.frequency.every_6_hours': 'ਹਰ 6 ਘੰਟੇ ਬਾਅਦ',
+    'backup.frequency.every_12_hours': 'ਹਰ 12 ਘੰਟੇ ਬਾਅਦ',
+    'backup.frequency.daily': 'ਰੋਜ਼ਾਨਾ (Daily)',
+    'backup.frequency.every_3_days': 'ਹਰ 3 ਦਿਨ ਬਾਅਦ',
+    'backup.frequency.weekly': 'ਹਫ਼ਤਾਵਾਰੀ',
+    'backup.status.label': 'ਆਟੋਮੈਟਿਕ ਬੈਕਅੱਪ ਸਥਿਤੀ',
+    'backup.status.idle': 'ਤਿਆਰ',
+    'backup.status.running': 'ਬੈਕਅੱਪ ਬਣ ਰਿਹਾ ਹੈ…',
+    'backup.status.success': 'ਸਫਲ',
+    'backup.status.failed': 'ਅਸਫਲ',
+    'backup.status.unavailable': 'ਟਿਕਾਣਾ ਉਪਲਬਧ ਨਹੀਂ',
+    'backup.status.disabled': 'ਆਟੋਮੈਟਿਕ ਬੈਕਅੱਪ ਬੰਦ',
+    'backup.lastSuccess.label': 'ਆਖਰੀ ਸਫਲ ਬੈਕਅੱਪ',
+    'backup.lastSuccess.never': 'ਕਦੇ ਨਹੀਂ',
+    'backup.nextScheduled.label': 'ਅਗਲਾ ਨਿਰਧਾਰਤ ਬੈਕਅੱਪ',
+    'backup.nextScheduled.disabled': 'ਬੰਦ',
+    'backup.retained.label': 'ਮੌਜੂਦਾ ਸੁਰੱਖਿਅਤ ਬੈਕਅੱਪ',
+    'backup.retained.count': '{max} ਵਿੱਚੋਂ {count} ਸੁਰੱਖਿਅਤ',
+    'backup.destination.label': 'ਮੌਜੂਦਾ ਬੈਕਅੱਪ ਟਿਕਾਣਾ',
+    'backup.actions.openFolder': 'ਬੈਕਅੱਪ ਫ਼ੋਲਡਰ ਖੋਲ੍ਹੋ',
+    'backup.actions.changeLocation': 'ਬੈਕਅੱਪ ਟਿਕਾਣਾ ਬਦਲੋ',
+    'backup.actions.createNow': 'ਹੁਣੇ ਬੈਕਅੱਪ ਬਣਾਓ',
+    'backup.actions.creating': 'ਬੈਕਅੱਪ ਬਣ ਰਿਹਾ ਹੈ…',
+    'backup.actions.restore': 'ਬੈਕਅੱਪ ਰੀਸਟੋਰ ਕਰੋ',
+    'backup.actions.restoring': 'ਰੀਸਟੋਰ ਹੋ ਰਿਹਾ ਹੈ…',
+    'backup.security.title': 'ਐਨਕ੍ਰਿਪਸ਼ਨ ਅਤੇ ਰਿਕਵਰੀ',
+    'backup.security.encryptedAccount': 'ਖਾਤਾ-ਬੱਧ AES-256-GCM ਐਨਕ੍ਰਿਪਸ਼ਨ ਸਰਗਰਮ',
+    'backup.security.anonymous': 'ਅਗਿਆਤ ਮੋਡ (ਬਿਨਾਂ ਐਨਕ੍ਰਿਪਸ਼ਨ, SHA-256 ਪ੍ਰਮਾਣਿਤ)',
+    'backup.passphrase.title': 'ਕ੍ਰਾਸ-ਡਿਵਾਈਸ ਰਿਕਵਰੀ ਪਾਸਫ੍ਰੇਜ਼',
+    'backup.passphrase.desc': 'ਵਿਕਲਪਿਕ ਪਾਸਫ੍ਰੇਜ਼ ਤਾਂ ਜੋ ਐਨਕ੍ਰਿਪਟਡ ਬੈਕਅੱਪ ਕਿਸੇ ਹੋਰ ਕੰਪਿਊਟਰ ਜਾਂ OS ਰੀਇੰਸਟਾਲ ਤੋਂ ਬਾਅਦ ਵੀ ਰੀਸਟੋਰ ਹੋ ਸਕਣ।',
+    'backup.passphrase.set': 'ਰਿਕਵਰੀ ਪਾਸਫ੍ਰੇਜ਼ ਸੈੱਟ ਕਰੋ',
+    'backup.passphrase.update': 'ਪਾਸਫ੍ਰੇਜ਼ ਬਦਲੋ',
+    'backup.passphrase.clear': 'ਪਾਸਫ੍ਰੇਜ਼ ਹਟਾਓ',
   },
 } as const;
 
 export type TranslationKey = keyof typeof TRANSLATIONS.en;
 
 export function isValidUILanguage(val: unknown): val is UILanguage {
-  return val === 'en' || val === 'hi';
+  return val === 'en' || val === 'hi' || val === 'pa';
 }
 
 export function getStoredUILanguage(): UILanguage {
@@ -496,8 +619,8 @@ export function translate(
   key: TranslationKey,
   vars?: Record<string, string | number>
 ): string {
-  const dict = TRANSLATIONS[lang] || TRANSLATIONS.en;
-  let text: string = (dict[key] ?? TRANSLATIONS.en[key] ?? key) as string;
+  const dict = (TRANSLATIONS[lang] || TRANSLATIONS.en) as Record<string, string>;
+  let text: string = dict[key] ?? TRANSLATIONS.en[key] ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
